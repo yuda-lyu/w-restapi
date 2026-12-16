@@ -1,5 +1,5 @@
 /*!
- * routes-to-api v1.0.97
+ * routes-to-api v1.0.98
  * (c) 2018-2021 yuda-lyu(semisphere)
  * Released under the MIT License.
  */
