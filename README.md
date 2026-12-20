@@ -15,7 +15,7 @@ A REST API server with swagger.
 - 適用:依資料表欄位定義快速產生 GET、POST、PUT、DELETE 端點,由單一 `proc` 函數處理
 - 適用:產出 Swagger 定義檔 `swagger.json`;要以網頁查看與試打,須把套件 `swdoc/` 內之 Swagger UI 檔複製到 `docFolder`(定義之 host 固定為 `localhost:<port>`)
 - 適用:把端點掛到既有之 hapi 伺服器(`opt.serverHapi`)
-- 不適用:資料存取與身分驗證(`opt.token` 只是 Swagger 欄位之預設值);要在每次請求以自訂函數驗證 token 之函數呼叫,請用 `w-converhp`(`verifyConn`)
+- 不適用:資料存取與身分驗證(`opt.token` 只是 Swagger 欄位之預設值);要在每次請求以自訂函數驗證 token 之函數呼叫,請用 `w-conver-hapi`(`verifyConn`)
 - 不適用:把伺服端函數映射到前端呼叫,請用 `w-comor-hapi`
 
 ## API 一覽
