@@ -13,15 +13,15 @@ rollupFiles({
     nameDistType: 'kebabCase',
     globals: {
         'fs': 'fs',
+        'path': 'path',
         '@hapi/hapi': '@hapi/hapi',
         '@hapi/inert': '@hapi/inert',
-        'json5': 'json5',
     },
     external: [
         'fs',
+        'path',
         '@hapi/hapi',
         '@hapi/inert',
-        'json5',
     ],
 })
 

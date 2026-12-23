@@ -23,9 +23,9 @@ A REST API server with swagger.
 
 | 名稱 | 參數 | 說明 |
 | --- | --- | --- |
-| WRestapi | opt, [opt.serverHapi], [opt.port], [opt.docFolder], [opt.apiParent], [opt.funcs], [opt.routes], [opt.token], [opt.proc] | 建立http API伺服器 |
+| WRestapi | [opt], [opt.serverHapi], [opt.port], [opt.docFolder], [opt.apiParent], [opt.routes], [opt.token], [opt.proc] | 建立http API伺服器 |
 | routesToAPI | [routes], [apiParent], [proc] | 由Routes陣列資料轉hapi的API資料陣列 |
-| routesToSwagger | [host], [apiParent], [routes] | 由Routes陣列資料轉Swagger的設定物件 |
+| routesToSwagger | [host], [apiParent], [routes], [token] | 由Routes陣列資料轉Swagger的設定物件 |
 
 <!-- wpt:api:end -->
 
@@ -93,7 +93,7 @@ new WRestapi({ routes, proc })
 ```
 
 ## 用法
-前置條件:目前版本之 `json5` 列於 devDependencies,使用端須另行 `npm i json5`。下例以 `serverHapi` 掛載,因此可用 `server.stop()` 結束;`docFolder` 須事先存在(`swagger.json` 寫入此處)。
+前置條件:下例以 `serverHapi` 掛載,因此可用 `server.stop()` 結束;`docFolder` 須事先存在(`swagger.json` 寫入此處)。
 
 ```alias
 import fs from 'fs'
@@ -132,6 +132,18 @@ console.log(await res.text())
 await server.stop()
 fs.rmSync(`./${docFolder}`, { recursive: true, force: true })
 ```
+
+## 選項處理與改版須知
+晚於 1.0.102 之版本起,`WRestapi`、`routesToAPI`、`routesToSwagger` 之行為如下(`dist/` 隨發布更新,本節描述 `src/`):
+
+- **不寫回 `opt`**:`WRestapi` 只讀取 `opt` 之自有屬性,每個鍵只讀一次,不再把預設值或排序後之 `routes` 寫回呼叫端之物件(凍結之 `opt` 與 `routes` 亦可使用);原本依賴 `opt.port`、`opt.apiParent`、`opt.proc` 被寫入預設值者須自行取預設。
+- **`port`**:為 1 至 65535 之整數,或其十進位數字字串(去頭尾空白,如 `'8080'`、`' 8080 '`),一律轉為數值後交給 hapi 與 Swagger 之 `host`;其餘(非數字、`0`、負數、大於 65535、小數、布林)視為未給,用預設 `8080`。
+- **`docFolder`**:未給(`undefined` 或 `null`)取預設 `'swdoc'`,相對於工作目錄;**給了而無效即同步拋錯** `invalid opt.docFolder: must be a relative folder path without '..'`,先於任何副作用(不起服務、不寫檔)。無效者含非字串、空白字串(含空字串,先前空字串會退回預設)、絕對路徑(含磁碟機代號、UNC)、含 `..` 段。先前含 `..` 之路徑可用,現改為拋錯。
+- **`routes`**:非陣列視為 `[]`;元素須為物件且 `apiName` 為非空字串,否則同步拋錯 `invalid opt.routes[<索引>].apiName: must be a non-empty string` 或 `invalid opt.routes[<索引>]: must be an object`,訊息不含輸入值。先前非字串 `apiName` 會產生如 `/api/undefined` 之路由。
+- **`serverHapi`**:給了而無效(缺 `route` 函數)時同步拋錯 `invalid opt.serverHapi: must be an object with a route function`,不再另起一個伺服器;`undefined` 與 `null` 為未給。
+- **`proc`、`apiParent`、`token`**:型別不符者視為未給(`proc` 須為函數、`apiParent` 須為非空字串、`token` 須為字串)。`opt` 本身為 `undefined` 或 `null` 時全部取預設;為陣列、函數等非一般物件時拋錯 `invalid opt: must be a readable object`。
+- **`proc` 之契約**:處理完畢後呼叫 `pm.resolve` 或 `pm.reject`。`proc` 可為 async 函數,其拒絕(拋錯)等同以原錯誤呼叫 `pm.reject`,請求即以該錯誤之狀態碼結束(一般錯誤為 500),不再懸置;`pm` 已完成後才拒絕者不改變已送出之回應,原因經遮罩後印到 stderr 一行。`proc` 正常完成而未呼叫 `pm` 者不代為結束請求。
+- **Swagger 內容**:改為直接組出物件,不再以字串樣板與 `JSON5` 解析,`description`、表名、欄位名、`token`、`host` 含單引號、反斜線、換行或 `{tag}` 之類字樣時,輸出為原字串,不再拋錯或內容錯置;不含特殊字元之輸入,輸出之鍵、值與鍵順序與先前一致。`json5` 已不再是相依。
 
 ## Documentation
 To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-restapi/global.html).

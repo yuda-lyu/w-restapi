@@ -1,0 +1,10 @@
+# 回饋
+
+本檔記任務中發現之自有套件、全域技能、全域設定之調整與抽提提案,一條一列,只增不改(處置結果另記一列並寫明承接哪一列);回饋是紀錄與提案,實際修改仍走通報管道。
+
+| 日期 | 類別 | 對象 | 內容 | 依據 |
+| --- | --- | --- | --- | --- |
+| 2026-12-22 | 自有套件 | wsemi `replace` | 第 3 參數 `r` 非字串時整個結果回空字串(不拋錯、不轉型),與 `String.prototype.replace` 之轉型行為不同;改版前本套件以它組 Swagger 樣板,`apiName`、`description`、`type` 非字串時該路徑被靜默丟掉。建議於 JSDoc 明載此行為,或提供非字串即拋錯之寫法;提報前須以最新版重現 | 以專案所裝 wsemi 1.9.121 實測(改版前 `routesToSwagger` 之差異案,見 `sgud/exp/experience.md`);未對 registry 最新版確認(本輪不連網) |
+| 2026-12-22 | 全域技能 | role-coder-for-test 之 `no-write-tracked-files.md`(或 role-coder-for-validate Step 2) | 該參考檔只講「測試」不得改寫版控內之檔;探測舊版行為之一次性腳本(非測試)亦會寫到預設相對路徑(本輪為預設 `docFolder` 之 `swdoc/swagger.json`),須先切到暫存夾或確認預設輸出路徑。建議補一句,並附以 `git show HEAD:<檔>` 還原與 `git hash-object` 回驗之作法 | 本輪早期探測腳本於套件根執行,覆寫了版控內之 `swdoc/swagger.json`;已還原並回驗 |
+| 2026-12-22 | 全域技能 | role-coder-for-test 之 `mutation.md` | 呼叫 `getOptReader` 之套件,其 tag、型別描述、預設描述之引數變異(`arg-undef`、`default-change`)首輪大量存活(本輪 52 項中約 20 項);殺法為以 `opt.funLog` 取警告並逐字斷言,且「有效選項不警告」之案須排在「無效」之前(警告依 tag 與鍵每行程只出一次)。建議列為已知存活類型與殺法 | 本輪首輪 `survivors.md` 之 M040~M090 |
+| 2026-12-22 | 全域技能 | role-coder-for-test 之 `mutation.md`(或 role-coder-for-validate) | 測試檔於 `describe` 本體直接呼叫被測函數(當後續多案之共用夾具)時,變異使被測碼拋錯會讓整個測試檔於收集階段載入失敗,mutcheck 只記「被殺(crash-only)」而無任何一案為紅,鑑別力證據不足。建議列為辨識項:摘要行 `crash-only N` 不為 0 時,先 Grep 測試檔 `describe` 本體層之被測呼叫,改於 `before()` 內建構,再以 `--rerun --status killed --ids <該批>` 驗證轉為案層級之紅 | 本輪首輪摘要 `crash-only 13`(皆 `routesToSwagger.mjs`);改 `before()` 後 `--rerun` 得 `killed 13/13 crash-only 0` |
