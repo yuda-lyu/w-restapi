@@ -130,7 +130,7 @@
 
     
 
-    <h4 class="name" id="WRestapi"><span class="type-signature"></span>WRestapi<span class="signature">(opt)</span><span class="type-signature"></span></h4>
+    <h4 class="name" id="WRestapi"><span class="type-signature"></span>WRestapi<span class="signature">(opt<span class="signature-attributes">opt</span>)</span><span class="type-signature"> &rarr; {undefined}</span></h4>
 
     
 
@@ -140,13 +140,16 @@
 <dl class="details">
     
     <dt class="tag-description">Description:</dt>
-    <dd class="tag-description"><ul class="dummy"><li><p>建立http API伺服器</p></li></ul></dd>
+    <dd class="tag-description"><ul class="dummy"><li><p>建立http API伺服器</p>
+<p>全部選項皆只讀取一次並於產生swagger.json與起服務之前檢測完畢，不寫回呼叫端之opt(含routes)，檢測失敗時不留副作用。
+選項可省略，給了就檢測；非預期之輸入視為未給而改用預設(opt.debug為true時另輸出警告)，唯寫入目標opt.docFolder與opt.routes之元素為例外，給了而無效即同步拋錯。
+opt未給或為null時全部取預設；opt給了而非一般物件(陣列、函數、數字、字串、類別實例等)時，一般之鍵視為未給，但opt.docFolder即拋錯'invalid opt: must be a readable object'。</p></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WRestapi.mjs.html">WRestapi.mjs</a>, <a href="WRestapi.mjs.html#line23">line 23</a>
+        <a href="WRestapi.mjs.html">WRestapi.mjs</a>, <a href="WRestapi.mjs.html#line53">line 53</a>
     </li></ul></dd>
     
 
@@ -206,7 +209,11 @@
         <th>Type</th>
 
         
+        <th>Attributes</th>
+        
 
+        
+        <th>Default</th>
         
 
         <th class="last">Description</th>
@@ -232,10 +239,26 @@
             </td>
 
             
+                <td class="attributes">
+                
+                    &lt;optional><br>
+                
 
+                
+
+                
+                </td>
             
 
-            <td class="description last"><p>輸入設定參數物件</p>
+            
+                <td class="default">
+                
+                    <code>{}</code>
+                
+                </td>
+            
+
+            <td class="description last"><p>輸入設定參數物件，只讀其自有屬性</p>
                 <h6>Properties</h6>
                 
 
@@ -298,7 +321,7 @@
                 </td>
             
 
-            <td class="description last"><p>輸入hapi伺服器物件，若提供，本服務將使用serverHapi.route自動加入apis。預設null</p></td>
+            <td class="description last"><p>輸入hapi伺服器物件(須有route函數)，若提供，本服務將使用serverHapi.route自動加入apis(須自行註冊@hapi/inert，文件靜態檔路由才能使用)；給了而無route函數時同步拋錯(不另起服務)。預設null</p></td>
         </tr>
 
     
@@ -312,6 +335,9 @@
             
                 
 <span class="param-type">Integer</span>
+|
+
+<span class="param-type">String</span>
 
 
 
@@ -338,7 +364,7 @@
                 </td>
             
 
-            <td class="description last"><p>輸入API伺服器所在port，預設8080</p></td>
+            <td class="description last"><p>輸入API伺服器所在port，為1至65535之整數或其數字字串(去頭尾空白後之十進位寫法，如8080、'8080'、' 8080 '，一律轉為數值後交給hapi與Swagger之host)，無效(非數字、0、負數、大於65535、小數、布林等)視為未給。預設8080</p></td>
         </tr>
 
     
@@ -378,7 +404,7 @@
                 </td>
             
 
-            <td class="description last"><p>輸入swagger伺服器檔案所在資料夾字串，預設'swdoc'，若檔案被誤刪可解壓縮[swdoc.7z]重置</p></td>
+            <td class="description last"><p>輸入swagger伺服器檔案所在資料夾字串，為相對於工作目錄之路徑(可含子層，須已存在)，swagger.json寫入此處，預設'swdoc'，若檔案被誤刪可解壓縮[swdoc.7z]重置。給了而非字串、空白、絕對路徑(含磁碟機代號與UNC)、含'..'之段或含NUL者，同步拋錯&quot;invalid opt.docFolder: must be a relative folder path without '..'&quot;；未給(undefined或null)取預設</p></td>
         </tr>
 
     
@@ -418,47 +444,7 @@
                 </td>
             
 
-            <td class="description last"><p>輸入網址api所在名稱字串，預設'api'</p></td>
-        </tr>
-
-    
-
-        <tr>
-            
-                <td class="name"><code>funcs</code></td>
-            
-
-            <td class="type">
-            
-                
-<span class="param-type">Object</span>
-
-
-
-            
-            </td>
-
-            
-                <td class="attributes">
-                
-                    &lt;optional><br>
-                
-
-                
-
-                
-                </td>
-            
-
-            
-                <td class="default">
-                
-                    <code>{}</code>
-                
-                </td>
-            
-
-            <td class="description last"><p>輸入伺服器端供使用者端呼叫之函數物件，各key為函數名稱，對應value為函數本體。各函數之輸入需為單一物件，而各函數回傳皆為Promise，可通過resolve與reject回傳結果，預設{}</p></td>
+            <td class="description last"><p>輸入網址api所在名稱字串，須為非空字串，無效視為未給。預設'api'</p></td>
         </tr>
 
     
@@ -498,7 +484,7 @@
                 </td>
             
 
-            <td class="description last"><p>輸入伺服器額外掛載routes陣列，預設[]</p></td>
+            <td class="description last"><p>輸入伺服器額外掛載routes陣列，每個元素需為物件，其'apiName'為非空字串(表名)、'props'為欄位物件。routes非陣列視為[]；元素非物件或apiName非非空字串者同步拋錯，如'invalid opt.routes[1].apiName: must be a non-empty string'(不含輸入值)。依apiName排序後使用，不改動呼叫端之陣列。預設[]</p></td>
         </tr>
 
     
@@ -538,7 +524,7 @@
                 </td>
             
 
-            <td class="description last"><p>輸入呼叫api時的預設金鑰字串，預設''</p></td>
+            <td class="description last"><p>輸入呼叫api時的預設金鑰字串，僅作為Swagger各方法token參數之預設值，非字串視為未給，預設''</p></td>
         </tr>
 
     
@@ -578,7 +564,7 @@
                 </td>
             
 
-            <td class="description last"><p>輸入處理api函數，預設null</p></td>
+            <td class="description last"><p>輸入處理api函數，傳入單一物件(鍵依序為method,apiName,propName,propValue,payload,req,res,pm)。契約為處理完畢後成功時呼叫pm.resolve回傳，失敗時呼叫pm.reject回傳；proc可為async函數，其拋錯(拒絕)等同以原錯誤呼叫pm.reject，pm已完成後才拒絕者不改變已送出之回應；proc正常完成而未呼叫pm者不代為結束請求；同步拋錯時由hapi回應500。非函數視為未給，未給時不處理任何請求，預設null</p></td>
         </tr>
 
     
@@ -607,6 +593,29 @@
 
 
 
+<h5 class="h5-returns">Returns:</h5>
+
+        
+<div class="param-desc">
+    <p>無回傳值(自行起服務時，伺服器於背景啟動，啟動失敗為未處理之拒絕，依Node預設使行程結束)</p>
+</div>
+
+
+
+<dl class="param-type">
+    <dt>
+        Type
+    </dt>
+    <dd>
+        
+<span class="param-type">undefined</span>
+
+
+
+    </dd>
+</dl>
+
+    
 
 
 
@@ -631,7 +640,7 @@
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="routesToAPI.mjs.html">routesToAPI.mjs</a>, <a href="routesToAPI.mjs.html#line14">line 14</a>
+        <a href="routesToAPI.mjs.html">routesToAPI.mjs</a>, <a href="routesToAPI.mjs.html#line73">line 73</a>
     </li></ul></dd>
     
 
@@ -775,12 +784,12 @@
             
                 <td class="default">
                 
-                    <code>'api'</code>
+                    <code>''</code>
                 
                 </td>
             
 
-            <td class="description last"><p>輸入api上層路徑字串，預設'api'</p></td>
+            <td class="description last"><p>輸入api上層路徑字串，為字串時路徑為<code>/&lt;apiParent&gt;/&lt;apiName&gt;</code>，非字串時路徑為<code>/&lt;apiName&gt;</code>，未給(undefined)時為空字串而路徑為<code>//&lt;apiName&gt;</code>，WRestapi會先將無效值改為'api'，預設''</p></td>
         </tr>
 
     
@@ -820,7 +829,7 @@
                 </td>
             
 
-            <td class="description last"><p>輸入各api處理函數，prop會傳入method(API method),apiName(表名),propName(指定欄位名稱),propValue(指定欄位值),payload(post時數據),req(hapi的req),res(hapi的res),pm(回傳用Promise)，處理完畢後成功時呼叫pm.resolve回傳，失敗時呼叫pm.reject回傳，預設()=&gt;{}</p></td>
+            <td class="description last"><p>輸入各api處理函數，傳入單一物件，其鍵依序為method(API method),apiName(表名),propName(指定欄位名稱),propValue(指定欄位值),payload(post時數據),req(hapi的req),res(hapi的res),pm(回傳用Promise)。契約為處理完畢後成功時呼叫pm.resolve回傳，失敗時呼叫pm.reject回傳；proc可為async函數(或回傳thenable)，其拒絕(async函數拋錯)等同以原錯誤呼叫pm.reject；若pm已完成後proc才拒絕，不改變已送出之回應，原因經遮罩後印到stderr一行；proc之Promise正常完成而未呼叫pm者不代為結束請求(使用端可稍後才呼叫pm)；proc同步拋錯時由hapi回應500。預設()=&gt;{}</p></td>
         </tr>
 
     
@@ -873,7 +882,7 @@
 
     
 
-    <h4 class="name" id="routesToSwagger"><span class="type-signature"></span>routesToSwagger<span class="signature">(host<span class="signature-attributes">opt</span>, apiParent<span class="signature-attributes">opt</span>, routes<span class="signature-attributes">opt</span>)</span><span class="type-signature"> &rarr; {Object}</span></h4>
+    <h4 class="name" id="routesToSwagger"><span class="type-signature"></span>routesToSwagger<span class="signature">(host<span class="signature-attributes">opt</span>, apiParent<span class="signature-attributes">opt</span>, routes<span class="signature-attributes">opt</span>, token<span class="signature-attributes">opt</span>)</span><span class="type-signature"> &rarr; {Object}</span></h4>
 
     
 
@@ -883,13 +892,15 @@
 <dl class="details">
     
     <dt class="tag-description">Description:</dt>
-    <dd class="tag-description"><ul class="dummy"><li><p>由Routes陣列資料轉Swagger的設定物件</p></li></ul></dd>
+    <dd class="tag-description"><ul class="dummy"><li><p>由Routes陣列資料轉Swagger的設定物件</p>
+<p>直接組出物件，表名、欄位名稱、欄位說明、host、apiParent、token含單引號、反斜線、換行或形如{tag}之字樣時皆原樣輸出，不會拋錯亦不會被取代。
+表名非字串或props無法以JSON表示(如未給)之表不產生Swagger路徑；欄位之說明或型別非字串之欄位不產生該欄之Swagger路徑。</p></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="routesToSwagger.mjs.html">routesToSwagger.mjs</a>, <a href="routesToSwagger.mjs.html#line303">line 303</a>
+        <a href="routesToSwagger.mjs.html">routesToSwagger.mjs</a>, <a href="routesToSwagger.mjs.html#line177">line 177</a>
     </li></ul></dd>
     
 
@@ -998,7 +1009,7 @@
                 </td>
             
 
-            <td class="description last"><p>輸入伺服器所在host字串，預設'localhost:8080'</p></td>
+            <td class="description last"><p>輸入伺服器所在host字串，非字串視為未給，預設'localhost:8080'</p></td>
         </tr>
 
     
@@ -1038,7 +1049,7 @@
                 </td>
             
 
-            <td class="description last"><p>輸入api上層路徑字串，預設'api'</p></td>
+            <td class="description last"><p>輸入api上層路徑字串，非字串視為未給，預設'api'</p></td>
         </tr>
 
     
@@ -1078,7 +1089,47 @@
                 </td>
             
 
-            <td class="description last"><p>輸入Routes陣列，每個物件皆需要有表名字串'apiName'、主鍵名字串'pk'、物件所屬欄位物件'props'，預設[]</p></td>
+            <td class="description last"><p>輸入Routes陣列，每個物件需有表名字串'apiName'、欄位物件'props'(各欄位物件之'type'與'description'為字串)，預設[]</p></td>
+        </tr>
+
+    
+
+        <tr>
+            
+                <td class="name"><code>token</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">String</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+                    &lt;optional><br>
+                
+
+                
+
+                
+                </td>
+            
+
+            
+                <td class="default">
+                
+                    <code>''</code>
+                
+                </td>
+            
+
+            <td class="description last"><p>輸入呼叫api時的預設金鑰字串，作為各方法token參數之預設值，非字串視為未給，預設''</p></td>
         </tr>
 
     
@@ -1146,7 +1197,7 @@
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Sun Dec 20 2026 17:31:43 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Wed Dec 23 2026 19:51:00 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>
