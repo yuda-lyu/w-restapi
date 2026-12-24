@@ -24,7 +24,7 @@
 
 ## R3 `WRestapi` 之選項只讀一次、不寫回(`src/WRestapi.mjs`)
 
-- **規則**:以 `getOptReader` 一次讀入全部選項(每個鍵只讀一次),不寫回呼叫端之 `opt`(含排序後之 `routes`);`port` 用 `rd.int('port', 8080, { use: 'port' })`(數字字串轉為數值,無效用 8080);`routes` 非陣列為 `[]`;`proc` 須為函數、`apiParent` 須為非空字串、`token` 須為字串,否則視為未給;`serverHapi` 為嚴格鍵,給了而無 `route` 函數即同步拋錯(2026-12-22 主控複審定案:視為未給會靜默另起一個對外服務);`opt` 為 `undefined`/`null` 時全取預設;非一般物件之 `opt` 於 `serverHapi`(首個嚴格鍵)拋 `invalid opt: must be a readable object`。
+- **規則**:以 `getOptReader` 一次讀入全部選項(每個鍵只讀一次),不寫回呼叫端之 `opt`(含排序後之 `routes`);`port` 用 `rd.int('port', 8080, { use: 'port' })`(數字字串轉為數值,無效用 8080);`routes` 非陣列為 `[]`;`proc` 須為函數、`apiParent` 須為非空字串、`token` 須為字串,否則視為未給;`serverHapi` 為嚴格鍵,給了而缺 `route` 或 `ext` 函數即同步拋錯(視為未給會靜默另起一個對外服務;`ext` 為 R5 所需);`opt` 為 `undefined`/`null` 時全取預設;非一般物件之 `opt` 於 `serverHapi`(首個嚴格鍵)拋 `invalid opt: must be a readable object`。
 - **盤點**:
   - `git grep -nE "^[^*/]*\bopt(\.[A-Za-z]+|\[[^]]+\])\s*=[^=]" -- src/WRestapi.mjs`:應 0 命中(不對 `opt` 指派);
   - `git grep -c "getOptReader(" -- src/WRestapi.mjs`:應為 1。
@@ -42,6 +42,16 @@
   - `git grep -cE "^[^*/]*invalid opt\.routes" -- src/WRestapi.mjs`:應為 2(兩種元素訊息);改訊息時同步改 README 與 JSDoc。
 - **測試**:`test/api-WRestapi.test.mjs`「P3」群組之 docFolder 與 routes 元素各案(含不回顯輸入值、無副作用)。
 
+## R5 請求目標不含路徑者回 400(`src/WRestapi.mjs`)
+
+- **規則**:以 `onRequest` 擴充 `extNoPath` 判定 `req.path` 是否為非空字串(wsemi `isestr`),不是即回 400 並 `takeover()`,不查路由、不呼叫 `proc`;本體固定為 `{ statusCode: 400, error: 'Bad Request', message: 'Bad Request' }`(同 hapi 對請求格式錯誤之形狀),不回顯輸入。其餘請求一律放行,不改變其處置:不以「是否以 `/` 起首」判定(無法解析之請求目標,其 `path` 為原文,由 hapi 回其自己之 400)。
+- **站點**:掛路由之伺服器共 2 處,皆已套,各註冊一次且先於掛路由:自行起服務者於 `startServer` 內;外部 `serverHapi` 於其 `route` 之前(只處置不含路徑者,不得影響宿主之其他路由)。`routesToAPI` 只產生路由陣列、不碰伺服器,刻意不套。
+- **盤點**:
+  - `git grep -nE "^[^*/]*\.(ext|route)\(" -- src`:應 4 命中(`server.ext`、`server.route`、`serverHapi.ext`、`serverHapi.route` 各 1,`ext` 皆在同一伺服器之 `route` 之前);
+  - `git grep -c "isestr(req.path)" -- src/WRestapi.mjs`:應為 1。
+- **測試**:`test/api-WRestapi.test.mjs`「R5」群組:以獨立行程(`test/tools/srvChild.mjs`)起真實監聽之伺服器,以原始連線送出;兩種建立方式 × 有無 `token` × 五種方法 × 有無查詢字串各得 400 且其後之正常請求照常受理,另驗帶 `Origin`、預檢標頭與本體者,以及含路徑者之放行(含宿主自己之路由)、註冊次數與先後。
+
 ## 破壞性變更紀錄
 
 - 晚於 1.0.102 之版本:`opt` 不再被寫回;`docFolder` 為空字串、非字串、絕對或含 `..` 時改為拋錯(先前空字串退回 `swdoc`,含 `..` 可用);`routes` 之元素 `apiName` 非非空字串改為拋錯(先前產生 `/api/undefined` 等路由或拋 `TypeError`);`port` 為無效值時用 8080 而非交給 hapi 後崩潰;`json5` 不再是相依。細節見 `README.md`〈選項處理與改版須知〉。
+- 晚於 1.0.103 之版本:`serverHapi` 須另有 `ext` 函數,缺者拋錯;請求目標不含路徑者一律回 400。

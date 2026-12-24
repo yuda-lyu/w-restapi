@@ -1,6 +1,7 @@
 import fs from 'fs'
 import net from 'net'
 import path from 'path'
+import { spawn } from 'child_process'
 import { fileURLToPath } from 'url'
 import Hapi from '@hapi/hapi'
 import Inert from '@hapi/inert'
@@ -101,9 +102,10 @@ async function findFreePort(start) {
 }
 
 
-//stubHapiServer, 暫以替身取代Hapi.server(不開埠), calls記錄傳入之選項, routed記錄server.route之引數; 回傳restore還原
+//stubHapiServer, 暫以替身取代Hapi.server(不開埠), calls記錄傳入之選項, exted記錄server.ext之引數, routed記錄server.route之引數; 回傳restore還原
 function stubHapiServer() {
     let calls = []
+    let exted = []
     let routed = []
     let orig = Hapi.server
     Hapi.server = (o) => {
@@ -111,6 +113,9 @@ function stubHapiServer() {
         return {
             info: { uri: `http://stub:${o.port}` },
             register: async () => {},
+            ext: (...a) => {
+                exted.push(a)
+            },
             route: (a) => {
                 routed.push(a)
             },
@@ -119,6 +124,7 @@ function stubHapiServer() {
     }
     return {
         calls,
+        exted,
         routed,
         restore: () => {
             Hapi.server = orig
@@ -177,4 +183,52 @@ function captureUnhandled() {
 }
 
 
-export { dirTest, mkTmp, rmTmp, cwdEnter, newServer, wait, waitFor, inj, isFree, findFreePort, stubHapiServer, captureHapiServer, captureConsole, captureUnhandled }
+//startSrvChild, 以獨立行程起srvChild.mjs(工作目錄為dir, 引數見該檔), 待其印出ready; 回傳{ stop }, stop待行程結束才完成
+async function startSrvChild(mode, port, token, dir) {
+    let out = ''
+    let child = spawn(process.execPath, [path.join(dirTest, 'tools', 'srvChild.mjs'), mode, String(port), token], { cwd: dir, windowsHide: true })
+    let pmExit = new Promise((resolve) => child.once('close', resolve))
+    let exited = false
+    pmExit.then(() => {
+        exited = true
+    })
+    child.stdin.on('error', () => {}) //行程已結束時關閉stdin之錯誤, 忽略
+    child.stdout.on('data', (b) => {
+        out += b
+    })
+    child.stderr.on('data', (b) => {
+        out += b
+    })
+    let stop = async () => {
+        child.stdin.end()
+        await pmExit
+    }
+    await waitFor(() => exited || /^ready$/m.test(out), 60000)
+    if (exited || !/^ready$/m.test(out)) {
+        child.kill()
+        await pmExit
+        throw new Error(`srvChild is not ready: ${out}`)
+    }
+    return { stop }
+}
+
+
+//rawReq, 以原始連線送一個請求(請求目標target原樣送出, 不經用戶端函式庫之正規化), 回傳{ status, body }, 未得回應者status為null
+function rawReq(port, method, target, headers = [], payload = '') {
+    return new Promise((resolve) => {
+        let bs = []
+        let s = net.connect(port, '127.0.0.1')
+        s.setTimeout(10000, () => s.destroy())
+        s.on('connect', () => s.write([`${method} ${target} HTTP/1.1`, `Host: localhost:${port}`, 'Connection: close', ...headers, '', payload].join('\r\n')))
+        s.on('data', (b) => bs.push(b))
+        s.on('error', () => {}) //連線失敗或中斷, 由close收尾
+        s.on('close', () => {
+            let text = Buffer.concat(bs).toString('utf8')
+            let m = /^HTTP\/1\.1 (\d{3}) /.exec(text)
+            resolve({ status: m ? Number(m[1]) : null, body: text.split('\r\n\r\n').slice(1).join('\r\n\r\n') })
+        })
+    })
+}
+
+
+export { dirTest, mkTmp, rmTmp, cwdEnter, newServer, wait, waitFor, inj, isFree, findFreePort, stubHapiServer, captureHapiServer, captureConsole, captureUnhandled, startSrvChild, rawReq }

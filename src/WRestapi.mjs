@@ -11,9 +11,9 @@ import routesToSwagger from './routesToSwagger.mjs'
 import routesToAPI from './routesToAPI.mjs'
 
 
-//isServerHapi, 是否為可掛路由之hapi伺服器物件(須有route函數)
+//isServerHapi, 是否為可掛路由與擴充之hapi伺服器物件(須有route與ext函數)
 function isServerHapi(v) {
-    return (typeof v === 'object' || typeof v === 'function') && v !== null && typeof v.route === 'function'
+    return (typeof v === 'object' || typeof v === 'function') && v !== null && typeof v.route === 'function' && typeof v.ext === 'function'
 }
 
 
@@ -33,15 +33,25 @@ function isDocFolder(v) {
 let noop = () => {}
 
 
+//extNoPath, onRequest擴充(自行起服務與掛到serverHapi者共用): 請求目標不含路徑者(path為空字串, 不屬任何路由)回400而不查路由, 其餘一律放行
+function extNoPath(req, res) {
+    if (isestr(req.path)) {
+        return res.continue
+    }
+    return res.response({ statusCode: 400, error: 'Bad Request', message: 'Bad Request' }).code(400).takeover()
+}
+
+
 /**
  * 建立http API伺服器
  *
  * 全部選項皆只讀取一次並於產生swagger.json與起服務之前檢測完畢，不寫回呼叫端之opt(含routes)，檢測失敗時不留副作用。
  * 選項可省略，給了就檢測；非預期之輸入視為未給而改用預設(opt.debug為true時另輸出警告)，唯寫入目標opt.docFolder與opt.routes之元素為例外，給了而無效即同步拋錯。
+ * 請求目標不含路徑者回400，自行起服務與掛到opt.serverHapi者皆同。
  * opt未給或為null時全部取預設；opt給了而非一般物件(陣列、函數、數字、字串、類別實例等)時，一般之鍵視為未給，但opt.docFolder即拋錯'invalid opt: must be a readable object'。
  *
  * @param {Object} [opt={}] 輸入設定參數物件，只讀其自有屬性
- * @param {Object} [opt.serverHapi=null] 輸入hapi伺服器物件(須有route函數)，若提供，本服務將使用serverHapi.route自動加入apis(須自行註冊@hapi/inert，文件靜態檔路由才能使用)；給了而無route函數時同步拋錯(不另起服務)。預設null
+ * @param {Object} [opt.serverHapi=null] 輸入hapi伺服器物件(須有route與ext函數)，若提供，本服務將使用serverHapi.route自動加入apis(須自行註冊@hapi/inert，文件靜態檔路由才能使用)，並以serverHapi.ext註冊一個onRequest擴充(只對請求目標不含路徑者回400，其餘放行，不影響該伺服器之其他路由)；給了而缺route或ext函數時同步拋錯(不另起服務)。預設null
  * @param {Integer|String} [opt.port=8080] 輸入API伺服器所在port，為1至65535之整數或其數字字串(去頭尾空白後之十進位寫法，如8080、'8080'、' 8080 '，一律轉為數值後交給hapi與Swagger之host)，無效(非數字、0、負數、大於65535、小數、布林等)視為未給。預設8080
  * @param {String} [opt.docFolder='swdoc'] 輸入swagger伺服器檔案所在資料夾字串，為相對於工作目錄之路徑(可含子層，須已存在)，swagger.json寫入此處，預設'swdoc'，若檔案被誤刪可解壓縮[swdoc.7z]重置。給了而非字串、空白、絕對路徑(含磁碟機代號與UNC)、含'..'之段或含NUL者，同步拋錯"invalid opt.docFolder: must be a relative folder path without '..'"；未給(undefined或null)取預設
  * @param {String} [opt.apiParent='api'] 輸入網址api所在名稱字串，須為非空字串，無效視為未給。預設'api'
@@ -56,7 +66,7 @@ function WRestapi(opt) {
     let rd = getOptReader('w-restapi WRestapi', opt, { keys: ['serverHapi', 'port', 'docFolder', 'apiParent', 'routes', 'token', 'proc'] })
 
     //serverHapi, 決定掛到哪個伺服器: 給了而無效即拋錯(視為未給則會另起一個對外服務)
-    let serverHapi = rd.strict('serverHapi', null, isServerHapi, 'an object with a route function')
+    let serverHapi = rd.strict('serverHapi', null, isServerHapi, 'an object with route and ext functions')
 
     //port
     let port = rd.int('port', 8080, { use: 'port' }, 'an integer from 1 to 65535')
@@ -131,6 +141,9 @@ function WRestapi(opt) {
             },
         })
 
+        //extNoPath
+        server.ext('onRequest', extNoPath)
+
         //register inert
         await server.register(Inert)
 
@@ -146,6 +159,7 @@ function WRestapi(opt) {
     }
 
     if (serverHapi) {
+        serverHapi.ext('onRequest', extNoPath)
         serverHapi.route(apis)
     }
     else {

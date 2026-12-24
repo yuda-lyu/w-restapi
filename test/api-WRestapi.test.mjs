@@ -3,7 +3,7 @@ import path from 'path'
 import assert from 'assert'
 import WRestapi from '../src/WRestapi.mjs'
 import routesToSwagger from '../src/routesToSwagger.mjs'
-import { mkTmp, rmTmp, cwdEnter, newServer, wait, waitFor, inj, findFreePort, stubHapiServer, captureHapiServer, captureConsole, captureUnhandled } from './tools/helper.mjs'
+import { mkTmp, rmTmp, cwdEnter, newServer, wait, waitFor, inj, findFreePort, stubHapiServer, captureHapiServer, captureConsole, captureUnhandled, startSrvChild, rawReq } from './tools/helper.mjs'
 
 
 let NAME = 'api-WRestapi'
@@ -22,7 +22,7 @@ let mkRoutes = () => [
 //capRoute, 可傳入 opt.serverHapi 之替身: 記錄 route 之引數
 function capRoute() {
     let calls = []
-    return { calls, route: (a) => calls.push(a) }
+    return { calls, route: (a) => calls.push(a), ext: () => {} }
 }
 
 
@@ -61,6 +61,7 @@ describe('WRestapi', function() {
         let cl = captureConsole('log') //自行起服務之路徑會印兩行網址
         stub = {
             calls: s.calls,
+            exted: s.exted,
             routed: s.routed,
             lines: cl.lines,
             restore: () => {
@@ -261,9 +262,9 @@ describe('WRestapi', function() {
             assert.deepStrictEqual(order, ['serverHapi', 'port', 'docFolder', 'apiParent', 'routes', 'token', 'proc', 'debug'])
         })
 
-        it('[改前即綠] serverHapi 為帶 route 函數之函數型物件: 視為有效(只呼叫其 route 一次, 不自行起服務)', function() {
+        it('[改前即綠] serverHapi 為帶 route 與 ext 函數之函數型物件: 視為有效(只呼叫其 route 一次, 不自行起服務)', function() {
             let calls = []
-            let sh = Object.assign(() => {}, { route: (a) => calls.push(a) })
+            let sh = Object.assign(() => {}, { route: (a) => calls.push(a), ext: () => {} })
             let s = stubOwn()
             WRestapi({ serverHapi: sh, routes: [], proc: () => {} })
             assert.strictEqual(calls.length, 1)
@@ -397,11 +398,11 @@ describe('WRestapi', function() {
             }
         })
 
-        it('serverHapi 無效(非物件、無 route 函數): 同步拋錯, 不另起服務, 不寫 swagger.json', async function() {
-            for (let v of ['SECRET-SH', 5, {}, { route: 1 }, true, () => {}]) {
+        it('serverHapi 無效(非物件、缺 route 或 ext 函數): 同步拋錯, 不另起服務, 不寫 swagger.json', async function() {
+            for (let v of ['SECRET-SH', 5, {}, { route: 1 }, true, () => {}, { route: 1, ext: () => {} }, { ext: () => {} }, { route: () => {} }, { route: () => {}, ext: 1 }]) {
                 let s = stubOwn()
                 fs.rmSync('swdoc/swagger.json', { force: true })
-                assert.throws(() => WRestapi({ serverHapi: v, routes: [], proc: () => {} }), (e) => e.message === 'invalid opt.serverHapi: must be an object with a route function', String(v))
+                assert.throws(() => WRestapi({ serverHapi: v, routes: [], proc: () => {} }), (e) => e.message === 'invalid opt.serverHapi: must be an object with route and ext functions', String(v))
                 await new Promise((resolve) => setImmediate(resolve))
                 assert.strictEqual(s.calls.length, 0, '不得自行起服務')
                 assert.ok(!fs.existsSync('swdoc/swagger.json'))
@@ -483,6 +484,96 @@ describe('WRestapi', function() {
             WRestapi({ serverHapi: sh, routes: [{ apiName: 'it\'s {tag}', props: { 'c\\ol': { type: 'string', description: 'it\'s' } } }], proc: () => {} })
             assert.strictEqual(sh.calls[0][1].path, '/api/it\'s {tag}')
             assert.deepStrictEqual(Object.keys(swOf().paths), ['/it\'s {tag}', '/it\'s {tag}/c\\ol/{c\\ol}'])
+        })
+
+    })
+
+
+    describe('R5 請求目標不含路徑者回 400(未標[改前即綠]者對改前src轉紅)', function() {
+
+        let child = null
+
+        afterEach(async function() {
+            if (child) {
+                await child.stop()
+                child = null
+            }
+        })
+
+        //start, 起一個獨立行程之伺服器, 回傳其埠
+        let start = async (mode, token = '') => {
+            let port = await findFreePort(18700)
+            child = await startSrvChild(mode, port, token, dir)
+            return port
+        }
+
+        //body400, 回應本體為固定內容, 不含請求之內容
+        let body400 = JSON.stringify({ statusCode: 400, error: 'Bad Request', message: 'Bad Request' })
+
+        for (let [mode, name] of [['own', '自行起服務'], ['serverHapi', '掛到外部 serverHapi']]) {
+
+            for (let token of ['', 'tok']) {
+                it(`${name}(${token ? '有' : '未'}給 token): 任何方法皆回 400 且本體固定, 其後之正常請求照常受理, 不呼叫 proc`, async function() {
+                    let port = await start(mode, token)
+                    let got = []
+                    let exp = []
+                    let n = 0
+                    for (let method of ['GET', 'HEAD', 'POST', 'PUT', 'OPTIONS']) {
+                        for (let target of ['x://h.test', 'x://h.test?a=1']) {
+                            n++
+                            got.push([method, target, await rawReq(port, method, target)])
+                            exp.push([method, target, { status: 400, body: method === 'HEAD' ? '' : body400 }]) //HEAD之回應無本體
+                            got.push(await rawReq(port, 'GET', '/api/tab/id/a1'))
+                            exp.push({ status: 200, body: `proc:${n}` }) //proc之累計次數只隨正常請求增加
+                        }
+                    }
+                    assert.deepStrictEqual(got, exp)
+                })
+            }
+
+            it(`${name}: 自瀏覽器跨來源送出之標頭(Origin、預檢)與帶本體者亦同`, async function() {
+                let port = await start(mode)
+                let origin = ['Origin: http://other.example', 'Access-Control-Request-Method: POST']
+                assert.deepStrictEqual(await rawReq(port, 'GET', 'x://h.test', origin), { status: 400, body: body400 })
+                assert.deepStrictEqual(await rawReq(port, 'OPTIONS', 'x://h.test', origin), { status: 400, body: body400 })
+                assert.deepStrictEqual(await rawReq(port, 'POST', 'x://h.test', ['Content-Type: application/json', 'Content-Length: 7'], '{"a":1}'), { status: 400, body: body400 })
+                assert.deepStrictEqual(await rawReq(port, 'GET', '/api/tab/id/a1'), { status: 200, body: 'proc:1' })
+            })
+
+            it(`[改前即綠] ${name}: 含路徑者一律放行, 由 hapi 照常處置(含絕對網址、未命中與無法解析之請求目標)`, async function() {
+                let port = await start(mode)
+                let host = mode === 'own' ? 404 : 200 //GET /host 為外部伺服器自己之路由
+                let got = []
+                for (let [method, target] of [['GET', '/'], ['GET', '/nope'], ['GET', '/host'], ['GET', 'x://h.test/'], ['GET', 'x://h.test/host'], ['GET', 'x://h.test/api/tab'], ['GET', 'http://h.test'], ['DELETE', '/api/tab']]) {
+                    got.push([method, target, (await rawReq(port, method, target)).status])
+                }
+                assert.deepStrictEqual(got, [
+                    ['GET', '/', 404],
+                    ['GET', '/nope', 404],
+                    ['GET', '/host', host],
+                    ['GET', 'x://h.test/', 404],
+                    ['GET', 'x://h.test/host', host],
+                    ['GET', 'x://h.test/api/tab', 200],
+                    ['GET', 'http://h.test', 404], //http之網址無路徑者, 其路徑為 /
+                    ['DELETE', '/api/tab', 404],
+                ])
+
+                //無法解析之請求目標: 為 hapi 自己之 400(訊息不同於本套件者)
+                assert.deepStrictEqual(await rawReq(port, 'OPTIONS', '*'), { status: 400, body: JSON.stringify({ statusCode: 400, error: 'Bad Request', message: 'Invalid URL' }) })
+            })
+
+        }
+
+        it('擴充只註冊一次且先於掛路由; 自行起服務與外部 serverHapi 皆為 onRequest', async function() {
+            let order = []
+            let sh = { ext: (...a) => order.push(['ext', a.length, a[0], typeof a[1]]), route: () => order.push(['route']) }
+            WRestapi({ serverHapi: sh, routes: [], proc: () => {} })
+            assert.deepStrictEqual(order, [['ext', 2, 'onRequest', 'function'], ['route']])
+
+            let s = stubOwn()
+            WRestapi({ routes: [], proc: () => {} })
+            assert.ok(await waitFor(() => s.routed.length === 1))
+            assert.deepStrictEqual(s.exted.map((v) => [v.length, v[0], typeof v[1]]), [[2, 'onRequest', 'function']])
         })
 
     })
