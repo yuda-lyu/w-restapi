@@ -1,5 +1,7 @@
 import each from 'lodash-es/each.js'
 import genPm from 'wsemi/src/genPm.mjs'
+import getOptReader from 'wsemi/src/getOptReader.mjs'
+import isfun from 'wsemi/src/isfun.mjs'
 import isstr from 'wsemi/src/isstr.mjs'
 import maskDiagErr from 'wsemi/src/maskDiagErr.mjs'
 import maskDiagText from 'wsemi/src/maskDiagText.mjs'
@@ -22,10 +24,10 @@ function diagText(err) {
 }
 
 
-//callProc, 呼叫使用端之proc(五處呼叫站點共用)
-//  proc同步拋錯: 維持現況, 直接拋出(由hapi回應500)
+//callProc, 呼叫使用端之proc(全部路由共用)
+//  proc同步拋錯: 維持現況, 直接拋出(由關卡回覆500)
 //  proc回傳Promise或thenable而拒絕: 以原錯誤pm.reject(pm已完成者無作用); pm已完成後才拒絕者不改變已送出之回應, 原因印到stderr一行(不成為未處理之拒絕)
-//  proc之Promise正常完成而未動pm: 不代為結束(契約為呼叫pm.resolve或pm.reject, 使用端可能稍後才呼叫)
+//  proc之Promise正常完成而未動pm: 不代為結束(契約為呼叫pm.resolve或pm.reject, 使用端可能稍後才呼叫), 由路由之回覆時限收尾
 function callProc(proc, arg) {
     let pm = arg.pm
 
@@ -63,165 +65,78 @@ function callProc(proc, arg) {
 
 
 /**
- * 由Routes陣列資料轉hapi的API資料陣列
+ * 由Routes陣列資料轉路由定義陣列，供w-serv-gate之gate.route註冊
+ *
+ * 每筆定義含w-serv-gate所需之宣告gate: 'login'(須通過驗證者才能使用)與回覆時限，故須以gate.route註冊；直接交給hapi之server.route會拋錯，不會成為沒有檢查之路由。
+ * 路由依序為各表之GET全部、GET欄位、POST全部、POST欄位、PUT全部、PUT欄位、DELETE欄位；因安全因素不提供DELETE全部。
  *
  * @param {Array} [routes=[]] 輸入需自動產製的routes資料陣列，每個元素需有'apiName'欄位，其值給予表名字串，'props'欄位，其值給予欄位物件，預設[]
- * @param {String} [apiParent=''] 輸入api上層路徑字串，為字串時路徑為`/<apiParent>/<apiName>`，非字串時路徑為`/<apiName>`，未給(undefined)時為空字串而路徑為`//<apiName>`，WRestapi會先將無效值改為'api'，預設''
- * @param {Function} [proc=() => {}] 輸入各api處理函數，傳入單一物件，其鍵依序為method(API method),apiName(表名),propName(指定欄位名稱),propValue(指定欄位值),payload(post時數據),req(hapi的req),res(hapi的res),pm(回傳用Promise)。契約為處理完畢後成功時呼叫pm.resolve回傳，失敗時呼叫pm.reject回傳；proc可為async函數(或回傳thenable)，其拒絕(async函數拋錯)等同以原錯誤呼叫pm.reject；若pm已完成後proc才拒絕，不改變已送出之回應，原因經遮罩後印到stderr一行；proc之Promise正常完成而未呼叫pm者不代為結束請求(使用端可稍後才呼叫pm)；proc同步拋錯時由hapi回應500。預設()=>{}
- * @returns {Array} 回傳hapi的API資料陣列
+ * @param {String} [apiParent='api'] 輸入api上層路徑字串，路徑為`/<apiParent>/<apiName>`，空字串時路徑為`/<apiName>`，未給或非字串時取'api'，預設'api'
+ * @param {Function} [proc=() => {}] 輸入各api處理函數，傳入單一物件，其鍵依序為method(API method),apiName(表名),propName(指定欄位名稱),propValue(指定欄位值),payload(post時數據),req(hapi的req),res(hapi的res),pm(回傳用Promise),genFail(建立可對外之失敗，見opt.genFail)。契約為處理完畢後成功時呼叫pm.resolve回傳，失敗時呼叫pm.reject回傳；proc可為async函數(或回傳thenable)，其拒絕(async函數拋錯)等同以原錯誤呼叫pm.reject；拋錯(同步或非同步)與以一般之Error拒絕者回500固定內容，要給請求端看之失敗用genFail；若pm已完成後proc才拒絕，不改變已送出之回應，原因經遮罩後印到stderr一行；proc之Promise正常完成而未呼叫pm者不代為結束請求(使用端可稍後才呼叫pm)，逾opt.replyTimeoutMs回503。預設()=>{}
+ * @param {Object} [opt={}] 輸入設定物件，預設{}
+ * @param {Function} [opt.genFail=null] 輸入建立可對外失敗之函數，為w-serv-gate之gate.genFail，原樣傳給proc，非函數視為未給，未給時傳給proc者為null，預設null
+ * @param {Integer} [opt.replyTimeoutMs=60000] 輸入各路由之回覆時限毫秒整數，1至2147483647，可為數字字串，自收到請求起算，無效視為未給，預設60000
+ * @param {Boolean} [opt.debug=false] 輸入是否對無效或拼錯之鍵輸出警告布林值，恰為true才生效，預設false
+ * @param {Function} [opt.funLog=null] 輸入opt.debug之警告輸出函數，未給時寫主控台，預設null
+ * @returns {Array} 回傳路由定義陣列，各元素為{ method, path, gate, options, handler }
  */
-function routesToAPI(routes = [], apiParent = '', proc = () => {}) {
+function routesToAPI(routes = [], apiParent = 'api', proc = () => {}, opt = {}) {
+    let KEYS = ['genFail', 'replyTimeoutMs']
+    let rd = getOptReader('w-restapi routesToAPI', opt, { known: KEYS })
 
-    //apis
-    let apis = []
+    //genFail
+    let genFail = rd('genFail', null, isfun, 'a function', 'null')
+
+    //replyTimeoutMs
+    let replyTimeoutMs = rd.int('replyTimeoutMs', 60000, { use: 'timer', min: 1 }, 'an integer from 1 to 2147483647')
 
     //basePath
-    let basePath = `/`
-    if (isstr(apiParent)) {
-        basePath = `/${apiParent}/`
-    }
+    let basePath = apiParent === '' ? '/' : `/${isstr(apiParent) ? apiParent : 'api'}/`
 
-    //each routes
-    each(routes, (v) => {
-        let r
-
-        //GET all
-        r = {
-            path: basePath + v.apiName,
-            method: 'GET',
-            handler: function (req, res) {
+    //genRoute, 產生一條路由(全部路由共用, 使宣告與時限不會漏掉一條), col為null者為整張表之路由
+    let genRoute = (v, method, col) => {
+        let hasPayload = method === 'POST' || method === 'PUT'
+        return {
+            method,
+            path: `${basePath}${v.apiName}${col === null ? '' : `/${col}/{${col}}`}`,
+            gate: 'login',
+            options: { timeout: { server: replyTimeoutMs } },
+            handler: (req, res) => {
                 let pm = genPm()
 
                 callProc(proc, {
-                    method: 'GET',
+                    method,
                     apiName: v.apiName,
-                    propName: null,
-                    propValue: null,
-                    payload: null,
+                    propName: col,
+                    propValue: col === null ? null : req.params[col],
+                    payload: hasPayload ? req.payload : null,
                     req,
                     res,
                     pm,
+                    genFail,
                 })
 
                 return pm
             },
         }
-        apis.push(r)
+    }
 
-        //GET props
-        each(v.props, (vv, col) => {
-            r = {
-                path: basePath + v.apiName + `/${col}/{${col}}`,
-                method: 'GET',
-                handler: function (req, res) {
-                    let pm = genPm()
+    //each routes
+    let apis = []
+    each(routes, (v) => {
+        for (let method of ['GET', 'POST', 'PUT', 'DELETE']) {
 
-                    let p = req.params
-
-                    callProc(proc, {
-                        method: 'GET',
-                        apiName: v.apiName,
-                        propName: col,
-                        propValue: p[col],
-                        payload: null,
-                        req,
-                        res,
-                        pm,
-                    })
-
-                    return pm
-                },
+            //因安全因素不使用DELETE all
+            if (method !== 'DELETE') {
+                apis.push(genRoute(v, method, null))
             }
-            apis.push(r)
-        })
 
-        //POST, PUT
-        each(['POST', 'PUT'], (method) => {
-
-            //POST, PUT all
-            r = {
-                path: basePath + v.apiName,
-                method,
-                handler: function (req, res) {
-                    let pm = genPm()
-
-                    let data = req.payload
-
-                    callProc(proc, {
-                        method,
-                        apiName: v.apiName,
-                        propName: null,
-                        propValue: null,
-                        payload: data,
-                        req,
-                        res,
-                        pm,
-                    })
-
-                    return pm
-                },
-            }
-            apis.push(r)
-
-            //POST, PUT props
+            //props
             each(v.props, (vv, col) => {
-                r = {
-                    path: basePath + v.apiName + `/${col}/{${col}}`,
-                    method,
-                    handler: function (req, res) {
-                        let pm = genPm()
-
-                        let p = req.params
-                        let data = req.payload
-
-                        callProc(proc, {
-                            method,
-                            apiName: v.apiName,
-                            propName: col,
-                            propValue: p[col],
-                            payload: data,
-                            req,
-                            res,
-                            pm,
-                        })
-
-                        return pm
-                    },
-                }
-                apis.push(r)
+                apis.push(genRoute(v, method, col))
             })
 
-        })
-
-        //因安全因素不使用DELETE all
-
-        //DELETE props
-        each(v.props, (vv, col) => {
-            r = {
-                path: basePath + v.apiName + `/${col}/{${col}}`,
-                method: 'DELETE',
-                handler: function (req, res) {
-                    let pm = genPm()
-
-                    let p = req.params
-
-                    callProc(proc, {
-                        method: 'DELETE',
-                        apiName: v.apiName,
-                        propName: col,
-                        propValue: p[col],
-                        payload: null,
-                        req,
-                        res,
-                        pm,
-                    })
-
-                    return pm
-                },
-            }
-            apis.push(r)
-        })
-
+        }
     })
 
     return apis

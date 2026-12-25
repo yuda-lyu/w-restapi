@@ -130,7 +130,7 @@
 
     
 
-    <h4 class="name" id="WRestapi"><span class="type-signature"></span>WRestapi<span class="signature">(opt<span class="signature-attributes">opt</span>)</span><span class="type-signature"> &rarr; {undefined}</span></h4>
+    <h4 class="name" id="WRestapi"><span class="type-signature"></span>WRestapi<span class="signature">(opt)</span><span class="type-signature"> &rarr; {Promise}</span></h4>
 
     
 
@@ -141,16 +141,18 @@
     
     <dt class="tag-description">Description:</dt>
     <dd class="tag-description"><ul class="dummy"><li><p>建立http API伺服器</p>
-<p>全部選項皆只讀取一次並於產生swagger.json與起服務之前檢測完畢，不寫回呼叫端之opt(含routes)，檢測失敗時不留副作用。
-選項可省略，給了就檢測；非預期之輸入視為未給而改用預設(opt.debug為true時另輸出警告)，唯寫入目標opt.docFolder與opt.routes之元素為例外，給了而無效即同步拋錯。
-請求目標不含路徑者回400，自行起服務與掛到opt.serverHapi者皆同。
-opt未給或為null時全部取預設；opt給了而非一般物件(陣列、函數、數字、字串、類別實例等)時，一般之鍵視為未給，但opt.docFolder即拋錯'invalid opt: must be a readable object'。</p></li></ul></dd>
+<p>回傳Promise：啟動完成(掛到opt.serverHapi者為掛完全部路由)才resolve，任何失敗皆reject一個Error，不同步拋錯，故須以await接收。可用new或直接呼叫，兩者相同。
+全部選項皆只讀取一次並於任何副作用之前檢測完畢，不寫回呼叫端之opt(含routes)。
+選項可省略，給了就檢測；非預期之輸入視為未給而改用預設(opt.debug為true時另輸出警告)，唯opt.serverHapi、opt.docFolder、opt.verify、opt.proc與opt.routes之元素為例外，給了而無效即reject。opt.proc為必要選項，未給亦reject。
+掛妥全部路由後才寫swagger.json：掛路由失敗者(如表名重複、路徑含hapi不收之字元、外部伺服器沒有註冊@hapi/inert)不更動原有之檔。
+全部路由皆由w-serv-gate檢查與回覆失敗：文件路由公開；API路由須通過opt.verify，且於讀取本體之前驗證。失敗之本文為{ err, code }(以genFail給了data者另有data)，不含例外文字；例外為GET路由(含API)之範圍請求不合所回之416，以及proc所給標頭、cookie不合法，或狀態碼為小於100或大於999之整數所回之500，本文為hapi之固定文字{ statusCode, error, message }；狀態碼不是整數者為{ err, code }，code為'handlerError'。請求目標不含路徑者回400，自建與掛到opt.serverHapi者皆同，唯自建者於請求行之主機與Host不同時先回403。
+opt未給或為null者以'invalid opt.proc: must be a function'reject；給了而非一般物件(陣列、函數、數字、字串、類別實例等)者以'invalid opt: must be a readable object'reject。</p></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WRestapi.mjs.html">WRestapi.mjs</a>, <a href="WRestapi.mjs.html#line63">line 63</a>
+        <a href="WRestapi.mjs.html">WRestapi.mjs</a>, <a href="WRestapi.mjs.html#line211">line 211</a>
     </li></ul></dd>
     
 
@@ -210,11 +212,7 @@ opt未給或為null時全部取預設；opt給了而非一般物件(陣列、函
         <th>Type</th>
 
         
-        <th>Attributes</th>
-        
 
-        
-        <th>Default</th>
         
 
         <th class="last">Description</th>
@@ -240,23 +238,7 @@ opt未給或為null時全部取預設；opt給了而非一般物件(陣列、函
             </td>
 
             
-                <td class="attributes">
-                
-                    &lt;optional><br>
-                
 
-                
-
-                
-                </td>
-            
-
-            
-                <td class="default">
-                
-                    <code>{}</code>
-                
-                </td>
             
 
             <td class="description last"><p>輸入設定參數物件，只讀其自有屬性</p>
@@ -322,7 +304,7 @@ opt未給或為null時全部取預設；opt給了而非一般物件(陣列、函
                 </td>
             
 
-            <td class="description last"><p>輸入hapi伺服器物件(須有route與ext函數)，若提供，本服務將使用serverHapi.route自動加入apis(須自行註冊@hapi/inert，文件靜態檔路由才能使用)，並以serverHapi.ext註冊一個onRequest擴充(只對請求目標不含路徑者回400，其餘放行，不影響該伺服器之其他路由)；給了而缺route或ext函數時同步拋錯(不另起服務)。預設null</p></td>
+            <td class="description last"><p>輸入hapi伺服器物件，若提供，本服務將路由掛到該伺服器而不另起服務，於本函數回傳前即已掛完；須自行註冊@hapi/inert，其設定不可有routes.json.escape，routes.ext不可預設onPreAuth、onPreResponse、onPostResponse。只管本服務之路由，該伺服器之未知路徑、預檢、CORS與其他路由不變；該伺服器之auth.default仍套用於本服務之全部路由，於opt.verify之後執行。該伺服器之routes.state.failAction為函數者不執行，Cookie格式不合者一律回400(要放行者改設'ignore'或'log')；routes.validate.failAction為'log'、'ignore'者視為'error'而回400，為函數者照舊執行(要放行者改用回傳h.continue之函數，或把該驗證移到該伺服器自己之路由)。呼叫失敗後該伺服器可能已有本服務之部分或全部路由，請換一個新建之伺服器再試。給了而不是hapi伺服器者reject(不另起服務)。預設null</p></td>
         </tr>
 
     
@@ -405,7 +387,7 @@ opt未給或為null時全部取預設；opt給了而非一般物件(陣列、函
                 </td>
             
 
-            <td class="description last"><p>輸入swagger伺服器檔案所在資料夾字串，為相對於工作目錄之路徑(可含子層，須已存在)，swagger.json寫入此處，預設'swdoc'，若檔案被誤刪可解壓縮[swdoc.7z]重置。給了而非字串、空白、絕對路徑(含磁碟機代號與UNC)、含'..'之段或含NUL者，同步拋錯&quot;invalid opt.docFolder: must be a relative folder path without '..'&quot;；未給(undefined或null)取預設</p></td>
+            <td class="description last"><p>輸入swagger伺服器檔案所在資料夾字串，為相對於呼叫當下工作目錄之路徑(可含子層，以'/'分隔，如'web/doc'，須已存在)，swagger.json寫入此處，文件頁亦由此提供(不受opt.serverHapi之routes.files.relativeTo影響)，預設'swdoc'，若檔案被誤刪可解壓縮[swdoc.7z]重置。此資料夾一律公開。各段須為資料夾名且不為'.'與'..'(不可有起首或結尾之'/'、反斜線、磁碟機代號、尾端之點或空白、Windows保留名)，給了而不合者reject&quot;invalid opt.docFolder: must be a relative folder path separated by '/', each part a folder name other than '.' and '..'&quot;；未給(undefined或null)取預設</p></td>
         </tr>
 
     
@@ -485,7 +467,7 @@ opt未給或為null時全部取預設；opt給了而非一般物件(陣列、函
                 </td>
             
 
-            <td class="description last"><p>輸入伺服器額外掛載routes陣列，每個元素需為物件，其'apiName'為非空字串(表名)、'props'為欄位物件。routes非陣列視為[]；元素非物件或apiName非非空字串者同步拋錯，如'invalid opt.routes[1].apiName: must be a non-empty string'(不含輸入值)。依apiName排序後使用，不改動呼叫端之陣列。預設[]</p></td>
+            <td class="description last"><p>輸入伺服器額外掛載routes陣列，每個元素需為物件，其'apiName'為非空字串(表名)、'props'為欄位物件(各欄之定義須為物件且可轉為JSON；未給或null為沒有欄位)。routes非陣列視為[]；元素、apiName或props不合或讀取即拋錯者reject，如'invalid opt.routes[1].props: must be an object of objects serializable to JSON'(不含輸入值與所拋之文字)。依apiName排序後使用，不改動呼叫端之陣列。預設[]</p></td>
         </tr>
 
     
@@ -525,7 +507,7 @@ opt未給或為null時全部取預設；opt給了而非一般物件(陣列、函
                 </td>
             
 
-            <td class="description last"><p>輸入呼叫api時的預設金鑰字串，僅作為Swagger各方法token參數之預設值，非字串視為未給，預設''</p></td>
+            <td class="description last"><p>輸入Swagger各方法token查詢參數之預設值字串，會原文寫入公開之swagger.json，任何人皆可取得，故不可放真正之憑證；它不用於驗證，驗證請用opt.verify。非字串視為未給，預設''</p></td>
         </tr>
 
     
@@ -533,6 +515,42 @@ opt未給或為null時全部取預設；opt給了而非一般物件(陣列、函
         <tr>
             
                 <td class="name"><code>proc</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">function</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+
+                
+
+                
+                </td>
+            
+
+            
+                <td class="default">
+                
+                </td>
+            
+
+            <td class="description last"><p>輸入處理api函數，為必要選項，未給或不是函數(含async generator函數)者reject。傳入單一物件(鍵依序為method,apiName,propName,propValue,payload,req,res,pm,genFail)。契約為處理完畢後成功時呼叫pm.resolve回傳，失敗時呼叫pm.reject回傳；proc可為async函數，其拋錯(拒絕)等同以原錯誤呼叫pm.reject，pm已完成後才拒絕者不改變已送出之回應。拋錯(同步或非同步)與以一般之Error拒絕者回500固定內容；要給請求端看之失敗用genFail(kind, status, msg, { data, cause })建立後拋出或交給pm.reject，如pm.reject(genFail('petNotFound', 404, 'the pet is not found'))，其kind、msg、data會送給請求端，只可放固定文字與可公開之資料，原始錯誤放cause(只進伺服器端紀錄)。proc正常完成而未呼叫pm者不代為結束請求，逾opt.replyTimeoutMs回503；到期不會中止已在執行之proc，故503不表示proc沒有執行或寫入沒有完成。以串流回覆者用pm.resolve(res.response(串流))，不支援以res.abandon、res.close自行接手連線</p></td>
+        </tr>
+
+    
+
+        <tr>
+            
+                <td class="name"><code>verify</code></td>
             
 
             <td class="type">
@@ -565,7 +583,213 @@ opt未給或為null時全部取預設；opt給了而非一般物件(陣列、函
                 </td>
             
 
-            <td class="description last"><p>輸入處理api函數，傳入單一物件(鍵依序為method,apiName,propName,propValue,payload,req,res,pm)。契約為處理完畢後成功時呼叫pm.resolve回傳，失敗時呼叫pm.reject回傳；proc可為async函數，其拋錯(拒絕)等同以原錯誤呼叫pm.reject，pm已完成後才拒絕者不改變已送出之回應；proc正常完成而未呼叫pm者不代為結束請求；同步拋錯時由hapi回應500。非函數視為未給，未給時不處理任何請求，預設null</p></td>
+            <td class="description last"><p>輸入驗證函數({ token, method, path, req }) =&gt; Boolean或Promise，於讀取本體之前執行，等候後恰為true才通過，其餘(false、其他值、拋錯、拒絕、逾時)一律回401且不執行proc。token為Authorization標頭之Bearer權杖，沒有則為空字串；method為請求之方法，HEAD請求由GET之路由處理，此時為'HEAD'而proc收到'GET'，依方法判斷權限者須一併處理；path為路由樣板(如'/api/pet/id/{id}')；可於req.app放使用者資料供proc取用。未給(undefined或null)時不驗證，任何能連線者皆可使用，並於啟動時提示一次；給了而不是函數者reject。預設null</p></td>
+        </tr>
+
+    
+
+        <tr>
+            
+                <td class="name"><code>checkTimeoutMs</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">Integer</span>
+|
+
+<span class="param-type">String</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+                    &lt;optional><br>
+                
+
+                
+
+                
+                </td>
+            
+
+            
+                <td class="default">
+                
+                    <code>10000</code>
+                
+                </td>
+            
+
+            <td class="description last"><p>輸入opt.verify之時限毫秒整數，1至2147483647，逾時視為不通過；同步函數執行中無法中斷，時限對其無效。無效視為未給，預設10000</p></td>
+        </tr>
+
+    
+
+        <tr>
+            
+                <td class="name"><code>replyTimeoutMs</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">Integer</span>
+|
+
+<span class="param-type">String</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+                    &lt;optional><br>
+                
+
+                
+
+                
+                </td>
+            
+
+            
+                <td class="default">
+                
+                    <code>60000</code>
+                
+                </td>
+            
+
+            <td class="description last"><p>輸入API路由之回覆時限毫秒整數，1至2147483647，自收到請求起算(含驗證與接收本體)，到期回503。無效視為未給；未給時，opt.serverHapi設有routes.timeout.server者沿用其值，其餘為60000</p></td>
+        </tr>
+
+    
+
+        <tr>
+            
+                <td class="name"><code>logDetail</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">Boolean</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+                    &lt;optional><br>
+                
+
+                
+
+                
+                </td>
+            
+
+            
+                <td class="default">
+                
+                    <code>false</code>
+                
+                </td>
+            
+
+            <td class="description last"><p>輸入主控台是否輸出例外本身(遮罩後)布林值，預設只輸出一筆摘要(主控台可能展開為多行)而不含訊息與堆疊，恰為true才生效，非布林視為未給，預設false</p></td>
+        </tr>
+
+    
+
+        <tr>
+            
+                <td class="name"><code>funLog</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">function</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+                    &lt;optional><br>
+                
+
+                
+
+                
+                </td>
+            
+
+            
+                <td class="default">
+                
+                    <code>null</code>
+                
+                </td>
+            
+
+            <td class="description last"><p>輸入紀錄函數，有給則下列三種皆交給它而不寫主控台：opt.debug之警告(msg, { fn, reason, key })、啟動時之提示(msg, {})、失敗之紀錄(label, safe, detail)，safe為{ kind, reason, status, route }等摘要，detail為遮罩後之例外。非函數視為未給，未給時寫主控台(失敗只寫屬於伺服器端者)，預設null</p></td>
+        </tr>
+
+    
+
+        <tr>
+            
+                <td class="name"><code>debug</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">Boolean</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+                    &lt;optional><br>
+                
+
+                
+
+                
+                </td>
+            
+
+            
+                <td class="default">
+                
+                    <code>false</code>
+                
+                </td>
+            
+
+            <td class="description last"><p>輸入是否對無效或拼錯之鍵輸出警告布林值，恰為true才生效，預設false</p></td>
         </tr>
 
     
@@ -598,7 +822,7 @@ opt未給或為null時全部取預設；opt給了而非一般物件(陣列、函
 
         
 <div class="param-desc">
-    <p>無回傳值(自行起服務時，伺服器於背景啟動，啟動失敗為未處理之拒絕，依Node預設使行程結束)</p>
+    <p>回傳Promise，resolve為{ server, gate }：server為hapi伺服器(停止服務用server.stop())；gate.route用以另加路由，每條須寫明gate為'public'或'login'，gate.table取全部路由與其宣告。自行起服務者，啟動後以server.route另加之路由一律回403，須改用gate.route或opt.serverHapi。reject為Error：選項無效、掛路由失敗、寫swagger.json失敗(如opt.docFolder之資料夾不存在，code為'ENOENT'；此時opt.serverHapi已有本服務之全部路由，請先建立該資料夾，再換一個新建之伺服器重試)、埠被占用(code為'EADDRINUSE')等，hapi與檔案系統之原錯誤原樣交出</p>
 </div>
 
 
@@ -609,7 +833,7 @@ opt未給或為null時全部取預設；opt給了而非一般物件(陣列、函
     </dt>
     <dd>
         
-<span class="param-type">undefined</span>
+<span class="param-type">Promise</span>
 
 
 
@@ -625,7 +849,7 @@ opt未給或為null時全部取預設；opt給了而非一般物件(陣列、函
 
     
 
-    <h4 class="name" id="routesToAPI"><span class="type-signature"></span>routesToAPI<span class="signature">(routes<span class="signature-attributes">opt</span>, apiParent<span class="signature-attributes">opt</span>, proc<span class="signature-attributes">opt</span>)</span><span class="type-signature"> &rarr; {Array}</span></h4>
+    <h4 class="name" id="routesToAPI"><span class="type-signature"></span>routesToAPI<span class="signature">(routes<span class="signature-attributes">opt</span>, apiParent<span class="signature-attributes">opt</span>, proc<span class="signature-attributes">opt</span>, opt<span class="signature-attributes">opt</span>)</span><span class="type-signature"> &rarr; {Array}</span></h4>
 
     
 
@@ -635,13 +859,15 @@ opt未給或為null時全部取預設；opt給了而非一般物件(陣列、函
 <dl class="details">
     
     <dt class="tag-description">Description:</dt>
-    <dd class="tag-description"><ul class="dummy"><li><p>由Routes陣列資料轉hapi的API資料陣列</p></li></ul></dd>
+    <dd class="tag-description"><ul class="dummy"><li><p>由Routes陣列資料轉路由定義陣列，供w-serv-gate之gate.route註冊</p>
+<p>每筆定義含w-serv-gate所需之宣告gate: 'login'(須通過驗證者才能使用)與回覆時限，故須以gate.route註冊；直接交給hapi之server.route會拋錯，不會成為沒有檢查之路由。
+路由依序為各表之GET全部、GET欄位、POST全部、POST欄位、PUT全部、PUT欄位、DELETE欄位；因安全因素不提供DELETE全部。</p></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="routesToAPI.mjs.html">routesToAPI.mjs</a>, <a href="routesToAPI.mjs.html#line73">line 73</a>
+        <a href="routesToAPI.mjs.html">routesToAPI.mjs</a>, <a href="routesToAPI.mjs.html#line83">line 83</a>
     </li></ul></dd>
     
 
@@ -785,12 +1011,12 @@ opt未給或為null時全部取預設；opt給了而非一般物件(陣列、函
             
                 <td class="default">
                 
-                    <code>''</code>
+                    <code>'api'</code>
                 
                 </td>
             
 
-            <td class="description last"><p>輸入api上層路徑字串，為字串時路徑為<code>/&lt;apiParent&gt;/&lt;apiName&gt;</code>，非字串時路徑為<code>/&lt;apiName&gt;</code>，未給(undefined)時為空字串而路徑為<code>//&lt;apiName&gt;</code>，WRestapi會先將無效值改為'api'，預設''</p></td>
+            <td class="description last"><p>輸入api上層路徑字串，路徑為<code>/&lt;apiParent&gt;/&lt;apiName&gt;</code>，空字串時路徑為<code>/&lt;apiName&gt;</code>，未給或非字串時取'api'，預設'api'</p></td>
         </tr>
 
     
@@ -830,7 +1056,237 @@ opt未給或為null時全部取預設；opt給了而非一般物件(陣列、函
                 </td>
             
 
-            <td class="description last"><p>輸入各api處理函數，傳入單一物件，其鍵依序為method(API method),apiName(表名),propName(指定欄位名稱),propValue(指定欄位值),payload(post時數據),req(hapi的req),res(hapi的res),pm(回傳用Promise)。契約為處理完畢後成功時呼叫pm.resolve回傳，失敗時呼叫pm.reject回傳；proc可為async函數(或回傳thenable)，其拒絕(async函數拋錯)等同以原錯誤呼叫pm.reject；若pm已完成後proc才拒絕，不改變已送出之回應，原因經遮罩後印到stderr一行；proc之Promise正常完成而未呼叫pm者不代為結束請求(使用端可稍後才呼叫pm)；proc同步拋錯時由hapi回應500。預設()=&gt;{}</p></td>
+            <td class="description last"><p>輸入各api處理函數，傳入單一物件，其鍵依序為method(API method),apiName(表名),propName(指定欄位名稱),propValue(指定欄位值),payload(post時數據),req(hapi的req),res(hapi的res),pm(回傳用Promise),genFail(建立可對外之失敗，見opt.genFail)。契約為處理完畢後成功時呼叫pm.resolve回傳，失敗時呼叫pm.reject回傳；proc可為async函數(或回傳thenable)，其拒絕(async函數拋錯)等同以原錯誤呼叫pm.reject；拋錯(同步或非同步)與以一般之Error拒絕者回500固定內容，要給請求端看之失敗用genFail；若pm已完成後proc才拒絕，不改變已送出之回應，原因經遮罩後印到stderr一行；proc之Promise正常完成而未呼叫pm者不代為結束請求(使用端可稍後才呼叫pm)，逾opt.replyTimeoutMs回503。預設()=&gt;{}</p></td>
+        </tr>
+
+    
+
+        <tr>
+            
+                <td class="name"><code>opt</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">Object</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+                    &lt;optional><br>
+                
+
+                
+
+                
+                </td>
+            
+
+            
+                <td class="default">
+                
+                    <code>{}</code>
+                
+                </td>
+            
+
+            <td class="description last"><p>輸入設定物件，預設{}</p>
+                <h6>Properties</h6>
+                
+
+<table class="params">
+    <thead>
+    <tr>
+        
+        <th>Name</th>
+        
+
+        <th>Type</th>
+
+        
+        <th>Attributes</th>
+        
+
+        
+        <th>Default</th>
+        
+
+        <th class="last">Description</th>
+    </tr>
+    </thead>
+
+    <tbody>
+    
+
+        <tr>
+            
+                <td class="name"><code>genFail</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">function</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+                    &lt;optional><br>
+                
+
+                
+
+                
+                </td>
+            
+
+            
+                <td class="default">
+                
+                    <code>null</code>
+                
+                </td>
+            
+
+            <td class="description last"><p>輸入建立可對外失敗之函數，為w-serv-gate之gate.genFail，原樣傳給proc，非函數視為未給，未給時傳給proc者為null，預設null</p></td>
+        </tr>
+
+    
+
+        <tr>
+            
+                <td class="name"><code>replyTimeoutMs</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">Integer</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+                    &lt;optional><br>
+                
+
+                
+
+                
+                </td>
+            
+
+            
+                <td class="default">
+                
+                    <code>60000</code>
+                
+                </td>
+            
+
+            <td class="description last"><p>輸入各路由之回覆時限毫秒整數，1至2147483647，可為數字字串，自收到請求起算，無效視為未給，預設60000</p></td>
+        </tr>
+
+    
+
+        <tr>
+            
+                <td class="name"><code>debug</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">Boolean</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+                    &lt;optional><br>
+                
+
+                
+
+                
+                </td>
+            
+
+            
+                <td class="default">
+                
+                    <code>false</code>
+                
+                </td>
+            
+
+            <td class="description last"><p>輸入是否對無效或拼錯之鍵輸出警告布林值，恰為true才生效，預設false</p></td>
+        </tr>
+
+    
+
+        <tr>
+            
+                <td class="name"><code>funLog</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">function</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+                    &lt;optional><br>
+                
+
+                
+
+                
+                </td>
+            
+
+            
+                <td class="default">
+                
+                    <code>null</code>
+                
+                </td>
+            
+
+            <td class="description last"><p>輸入opt.debug之警告輸出函數，未給時寫主控台，預設null</p></td>
+        </tr>
+
+    
+    </tbody>
+</table>
+
+            </td>
         </tr>
 
     
@@ -856,7 +1312,7 @@ opt未給或為null時全部取預設；opt給了而非一般物件(陣列、函
 
         
 <div class="param-desc">
-    <p>回傳hapi的API資料陣列</p>
+    <p>回傳路由定義陣列，各元素為{ method, path, gate, options, handler }</p>
 </div>
 
 
@@ -883,7 +1339,7 @@ opt未給或為null時全部取預設；opt給了而非一般物件(陣列、函
 
     
 
-    <h4 class="name" id="routesToSwagger"><span class="type-signature"></span>routesToSwagger<span class="signature">(host<span class="signature-attributes">opt</span>, apiParent<span class="signature-attributes">opt</span>, routes<span class="signature-attributes">opt</span>, token<span class="signature-attributes">opt</span>)</span><span class="type-signature"> &rarr; {Object}</span></h4>
+    <h4 class="name" id="routesToSwagger"><span class="type-signature"></span>routesToSwagger<span class="signature">(host<span class="signature-attributes">opt</span>, apiParent<span class="signature-attributes">opt</span>, routes<span class="signature-attributes">opt</span>, token<span class="signature-attributes">opt</span>, opt<span class="signature-attributes">opt</span>)</span><span class="type-signature"> &rarr; {Object}</span></h4>
 
     
 
@@ -901,7 +1357,7 @@ opt未給或為null時全部取預設；opt給了而非一般物件(陣列、函
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="routesToSwagger.mjs.html">routesToSwagger.mjs</a>, <a href="routesToSwagger.mjs.html#line177">line 177</a>
+        <a href="routesToSwagger.mjs.html">routesToSwagger.mjs</a>, <a href="routesToSwagger.mjs.html#line193">line 193</a>
     </li></ul></dd>
     
 
@@ -1130,7 +1586,197 @@ opt未給或為null時全部取預設；opt給了而非一般物件(陣列、函
                 </td>
             
 
-            <td class="description last"><p>輸入呼叫api時的預設金鑰字串，作為各方法token參數之預設值，非字串視為未給，預設''</p></td>
+            <td class="description last"><p>輸入各方法token查詢參數之預設值字串，會原文出現於輸出，故不可放真正之憑證，非字串視為未給，預設''</p></td>
+        </tr>
+
+    
+
+        <tr>
+            
+                <td class="name"><code>opt</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">Object</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+                    &lt;optional><br>
+                
+
+                
+
+                
+                </td>
+            
+
+            
+                <td class="default">
+                
+                    <code>{}</code>
+                
+                </td>
+            
+
+            <td class="description last"><p>輸入設定物件，預設{}</p>
+                <h6>Properties</h6>
+                
+
+<table class="params">
+    <thead>
+    <tr>
+        
+        <th>Name</th>
+        
+
+        <th>Type</th>
+
+        
+        <th>Attributes</th>
+        
+
+        
+        <th>Default</th>
+        
+
+        <th class="last">Description</th>
+    </tr>
+    </thead>
+
+    <tbody>
+    
+
+        <tr>
+            
+                <td class="name"><code>useAuth</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">Boolean</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+                    &lt;optional><br>
+                
+
+                
+
+                
+                </td>
+            
+
+            
+                <td class="default">
+                
+                    <code>false</code>
+                
+                </td>
+            
+
+            <td class="description last"><p>輸入是否宣告以Authorization標頭驗證布林值，恰為true才生效：最上層加入securityDefinitions與security，且各操作皆不帶security。Swagger 2.0沒有Bearer型別，故於文件頁之Authorize欄須輸入'Bearer &lt;權杖&gt;'。預設false</p></td>
+        </tr>
+
+    
+
+        <tr>
+            
+                <td class="name"><code>debug</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">Boolean</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+                    &lt;optional><br>
+                
+
+                
+
+                
+                </td>
+            
+
+            
+                <td class="default">
+                
+                    <code>false</code>
+                
+                </td>
+            
+
+            <td class="description last"><p>輸入是否對無效或拼錯之鍵輸出警告布林值，恰為true才生效，預設false</p></td>
+        </tr>
+
+    
+
+        <tr>
+            
+                <td class="name"><code>funLog</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">function</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+                    &lt;optional><br>
+                
+
+                
+
+                
+                </td>
+            
+
+            
+                <td class="default">
+                
+                    <code>null</code>
+                
+                </td>
+            
+
+            <td class="description last"><p>輸入opt.debug之警告輸出函數，未給時寫主控台，預設null</p></td>
+        </tr>
+
+    
+    </tbody>
+</table>
+
+            </td>
         </tr>
 
     
@@ -1198,7 +1844,7 @@ opt未給或為null時全部取預設；opt給了而非一般物件(陣列、函
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Thu Dec 24 2026 12:01:26 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Sat Dec 26 2026 06:59:14 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>

@@ -1,7 +1,15 @@
-import assert from 'assert'
+import assert from 'assert/strict'
+import { createRequire } from 'module'
+import { PassThrough } from 'stream'
 import Hapi from '@hapi/hapi'
+import createServGate from 'w-serv-gate/src/createServGate.mjs'
+import getOptReader from 'wsemi/src/getOptReader.mjs'
 import routesToAPI from '../src/routesToAPI.mjs'
-import { wait, inj, captureConsole, captureUnhandled } from './tools/helper.mjs'
+import { fails, wait, waitFor, inj, sb, captureConsole, captureAll, captureUnhandled, watch } from './tools/helper.mjs'
+
+
+//Boom, hapi所用之例外類別(由hapi之位置解析, 不另列為相依)
+let Boom = createRequire(createRequire(import.meta.url).resolve('@hapi/hapi'))('@hapi/boom')
 
 
 let routes = [
@@ -21,11 +29,31 @@ let hits = [
 ]
 
 
-//mk, 建立伺服器並掛上由 routesToAPI 產生之路由
-async function mk(proc, rts = routes, apiParent = 'api') {
-    let server = Hapi.server({})
-    server.route(routesToAPI(rts, apiParent, proc))
+//routeOf, 該路由於紀錄中之名稱(方法與路由樣板)
+let routeOf = (h) => `${h.method} ${h.url.replace('/id/a1', '/id/{id}')}`
+
+
+//mk, 建立伺服器並以關卡掛上由 routesToAPI 產生之路由; optGate為關卡之選項(預設不印紀錄), optApi為 routesToAPI 之選項
+async function mk(proc, optGate = {}, optApi = {}) {
+    let server = Hapi.server({ host: '127.0.0.1', port: 0 })
+    let gate = createServGate({ verify: () => true, allowedOrigins: null, tag: 'w-restapi', funLog: () => {}, ...optGate })
+    gate.attach(server, { external: true })
+    gate.route(routesToAPI(routes, 'api', proc, { genFail: gate.genFail, ...optApi }))
     return server
+}
+
+
+//mkRecs, 收集關卡之失敗紀錄(不含啟動提示); 回傳{ recs, funLog }
+function mkRecs() {
+    let recs = []
+    return {
+        recs,
+        funLog: (label, safe, detail) => {
+            if (safe.kind) {
+                recs.push({ label, safe, detail })
+            }
+        },
+    }
 }
 
 
@@ -38,7 +66,9 @@ function boomLike(code, name) {
 }
 
 
-describe('routesToAPI: 現行正確行為(對改前src即綠)', function() {
+describe('routesToAPI: 路由清單與 proc 之呼叫', function() {
+
+    watch()
 
     it('路由清單: 方法、路徑與次序(表: GET、POST、PUT; 欄: GET、POST、PUT、DELETE; 不提供 DELETE all)', function() {
         let apis = routesToAPI([
@@ -63,10 +93,44 @@ describe('routesToAPI: 現行正確行為(對改前src即綠)', function() {
         ])
     })
 
-    it('apiParent 之路徑: 字串為 /<apiParent>/<apiName>, 非字串為 /<apiName>', function() {
-        let r = [{ apiName: 'a', props: {} }]
-        assert.strictEqual(routesToAPI(r, 'v1', () => {})[0].path, '/v1/a')
-        assert.strictEqual(routesToAPI(r, 5, () => {})[0].path, '/a')
+    for (let [note, v, exp] of [['未給', undefined, '/api/a'], ['數字', 5, '/api/a'], ['null', null, '/api/a'], ['空字串', '', '/a'], ['字串', 'v1', '/v1/a']]) {
+        it(`P2 apiParent 為${note}: 路徑為 ${exp}`, function() {
+            assert.deepStrictEqual(routesToAPI([{ apiName: 'a', props: {} }], v, () => {}).map((r) => r.path), [exp, exp, exp])
+        })
+    }
+
+    it('P1 每一筆皆宣告 gate 為 login 並帶回覆時限; 直接交給 server.route 即拋錯, 不會成為沒有檢查之路由', function() {
+        let apis = routesToAPI(routes, 'api', () => {}, { replyTimeoutMs: 1234 })
+        assert.strictEqual(apis.length, 7)
+        for (let r of apis) {
+            assert.deepStrictEqual(Object.keys(r), ['method', 'path', 'gate', 'options', 'handler'])
+            assert.strictEqual(r.gate, 'login')
+            assert.deepStrictEqual(r.options, { timeout: { server: 1234 } })
+            let server = Hapi.server({})
+            assert.throws(() => server.route(r), /"gate" is not allowed/)
+            assert.strictEqual(server.table().length, 0)
+        }
+    })
+
+    it('replyTimeoutMs: 有效者照用(含數字字串), 無效或未給為 60000', function() {
+        for (let [v, exp] of [[1, 1], ['500', 500], [2147483647, 2147483647], [0, 60000], [1.5, 60000], [2147483648, 60000], ['x', 60000], [undefined, 60000]]) {
+            assert.deepStrictEqual([...new Set(routesToAPI(routes, 'api', () => {}, { replyTimeoutMs: v }).map((r) => r.options.timeout.server))], [exp], String(v))
+        }
+        assert.deepStrictEqual(routesToAPI()?.length, 0)
+        assert.strictEqual(routesToAPI(routes)[0].options.timeout.server, 60000)
+    })
+
+    it('opt.debug 為 true: 無效或拼錯之鍵各警告一則', function() {
+        let lines = []
+        getOptReader.resetWarned()
+        routesToAPI(routes, 'api', () => {}, { debug: true, funLog: (msg) => lines.push(msg), genFail: () => {}, replyTimeoutMs: 5 })
+        assert.deepStrictEqual(lines, [])
+        routesToAPI(routes, 'api', () => {}, { debug: true, funLog: (msg) => lines.push(msg), genFail: 'SECRET-G', replyTimeoutMs: 0, gneFail: 1 })
+        assert.deepStrictEqual(lines.sort(), [
+            '[w-restapi routesToAPI] invalid opt.genFail: must be a function, using default null',
+            '[w-restapi routesToAPI] invalid opt.gneFail: unknown option, ignored',
+            '[w-restapi routesToAPI] invalid opt.replyTimeoutMs: must be an integer from 1 to 2147483647, using default 60000',
+        ])
     })
 
     for (let h of hits) {
@@ -79,15 +143,28 @@ describe('routesToAPI: 現行正確行為(對改前src即綠)', function() {
             let r = await inj(server, h.method, h.url, h.payload)
             assert.strictEqual(r.status, 200)
             assert.strictEqual(r.body, `done:${h.method}`)
-            assert.deepStrictEqual(Object.keys(got), ['method', 'apiName', 'propName', 'propValue', 'payload', 'req', 'res', 'pm'])
+            assert.deepStrictEqual(Object.keys(got), ['method', 'apiName', 'propName', 'propValue', 'payload', 'req', 'res', 'pm', 'genFail'])
             let { method, apiName, propName, propValue, payload } = got
             assert.deepStrictEqual({ method, apiName, propName, propValue, payload }, h.exp)
             assert.strictEqual(got.req.path, h.url)
             assert.strictEqual(typeof got.res.response, 'function')
             assert.strictEqual(typeof got.pm.resolve, 'function')
             assert.strictEqual(typeof got.pm.reject, 'function')
+            assert.strictEqual(typeof got.genFail, 'function')
         })
     }
+
+    it('genFail 未給或不是函數: 傳給 proc 者為 null', async function() {
+        for (let v of [undefined, null, 'x', 5]) {
+            let got = 'none'
+            let server = await mk(({ pm, genFail }) => {
+                got = genFail
+                pm.resolve('ok')
+            }, {}, { genFail: v })
+            assert.strictEqual((await inj(server, 'GET', '/api/tab')).status, 200)
+            assert.strictEqual(got, null, String(v))
+        }
+    })
 
     it('pm.resolve 回物件: 回應為 JSON', async function() {
         let server = await mk(({ pm }) => pm.resolve({ a: 1 }))
@@ -167,7 +244,287 @@ describe('routesToAPI: 現行正確行為(對改前src即綠)', function() {
 })
 
 
-describe('routesToAPI: P1 proc 為 async 而拒絕(對改前src轉紅)', function() {
+describe('routesToAPI: 失敗由關卡回覆', function() {
+
+    watch()
+
+    //ways, proc 失敗之各種寫法; msg為原文
+    let msg = 'SECRET-F1'
+    let ways = [
+        ['同步拋錯', 'Error', () => {
+            throw new Error(msg)
+        }],
+        ['async 拋錯', 'Error', async () => {
+            throw new Error(msg)
+        }],
+        ['拋出 TypeError', 'TypeError', () => {
+            throw new TypeError(msg)
+        }],
+        ['pm.reject(Error)', 'Error', ({ pm }) => pm.reject(new Error(msg))],
+        ['pm.reject(字串)', 'Error', ({ pm }) => pm.reject(msg)],
+    ]
+
+    for (let [name, errType, proc] of ways) {
+        it(`F1 proc ${name}: 七種路由皆為 500 固定內容; 主控台恰一筆摘要而不含原文, logDetail 者含原文, 有 funLog 者交給它而主控台 0 筆`, async function() {
+            let { recs, funLog } = mkRecs()
+            let s1 = await mk(proc, { funLog: undefined })
+            let s2 = await mk(proc, { funLog: undefined, logDetail: true })
+            let s3 = await mk(proc, { funLog })
+            for (let h of hits) {
+                let ce = captureConsole('error')
+                let got = []
+                try {
+                    for (let s of [s1, s2, s3]) {
+                        let r = await inj(s, h.method, h.url, h.payload)
+                        got.push([sb(r), r.headers['content-type'], ce.lines.splice(0)])
+                    }
+                }
+                finally {
+                    ce.restore()
+                }
+                let exp = [fails.handlerError, 'application/json; charset=utf-8']
+                assert.deepStrictEqual(got[0], [...exp, [`[w-restapi] request failed {"kind":"handlerError","reason":"thrown","status":500,"route":"${routeOf(h)}","errType":"${errType}"}`]], h.name)
+                assert.deepStrictEqual(got[1].slice(0, 2), exp, h.name)
+                assert.strictEqual(got[1][2].length, 1, h.name)
+                assert.ok(got[1][2][0].includes(msg), h.name)
+                assert.deepStrictEqual(got[2], [...exp, []], h.name)
+                assert.strictEqual(recs.length, 1, h.name)
+                assert.strictEqual(recs[0].label, '[w-restapi] request failed')
+                assert.deepStrictEqual(recs[0].safe, { kind: 'handlerError', reason: 'thrown', status: 500, route: routeOf(h), errType })
+                assert.strictEqual(recs[0].detail.message, msg)
+                recs.length = 0
+            }
+        })
+    }
+
+    for (let [name, send] of [
+        ['拋出', (pm, e) => {
+            throw e
+        }],
+        ['reject', async (pm, e) => {
+            throw e
+        }],
+        ['pm.reject', (pm, e) => pm.reject(e)],
+    ]) {
+        it(`F3 genFail 經${name}: 七種路由皆為所給之狀態碼與本文, 有 data 者另含 data, 不含 cause; 5xx 一筆紀錄, 4xx 沒有`, async function() {
+            let cause = new Error('SECRET-CAUSE')
+            for (let [args, exp, nLine] of [
+                [['petNotFound', 404, 'the pet is not found', { cause }], { status: 404, body: '{"err":"the pet is not found","code":"petNotFound"}' }, 0],
+                [['locked', 423, 'the pet is locked', { data: { id: 'a1' }, cause }], { status: 423, body: '{"err":"the pet is locked","code":"locked","data":{"id":"a1"}}' }, 0],
+                [['busy', 503, 'busy', { data: { a: 1 }, cause }], { status: 503, body: '{"err":"busy","code":"busy","data":{"a":1}}' }, 1],
+            ]) {
+                let server = await mk(({ pm, genFail }) => send(pm, genFail(...args)), { funLog: undefined })
+                for (let h of hits) {
+                    let ce = captureConsole('error')
+                    let r
+                    try {
+                        r = await inj(server, h.method, h.url, h.payload)
+                    }
+                    finally {
+                        ce.restore()
+                    }
+                    assert.deepStrictEqual(sb(r), exp, h.name)
+                    assert.deepStrictEqual(ce.lines, nLine === 0 ? [] : [`[w-restapi] request failed {"kind":"${args[0]}","reason":"genFail","status":${args[1]},"route":"${routeOf(h)}","errType":"Error"}`], h.name)
+                }
+            }
+        })
+    }
+
+    it('F4 proc 以 Boom 回報: 4xx 保留狀態碼而本文為該狀態碼之標準文字, 503 不變, 其餘 5xx 為 500; 皆不含原訊息', async function() {
+        let conflict = { status: 409, body: '{"err":"conflict","code":"clientError"}' }
+        for (let [note, e, exp, nLine] of [
+            ['Boom 404', Boom.notFound('SECRET-B'), fails.notFound, 0],
+            ['Boom 409', Boom.conflict('SECRET-B'), conflict, 0],
+            ['Boom 502', Boom.badGateway('SECRET-B'), fails.handlerError, 1],
+            ['Boom 503', Boom.serverUnavailable('SECRET-B'), fails.unavailable, 1],
+            ['isBoom 404', boomLike(404, 'SECRET-B'), fails.notFound, 0],
+            ['isBoom 409', boomLike(409, 'SECRET-B'), conflict, 0],
+            ['isBoom 502', boomLike(502, 'SECRET-B'), fails.handlerError, 1],
+            ['isBoom 503', boomLike(503, 'SECRET-B'), fails.unavailable, 1],
+        ]) {
+            let server = await mk(({ pm }) => pm.reject(e), { funLog: undefined })
+            let ce = captureConsole('error')
+            let r
+            try {
+                r = await inj(server, 'GET', '/api/tab')
+            }
+            finally {
+                ce.restore()
+            }
+            assert.deepStrictEqual(sb(r), exp, note)
+            assert.strictEqual(ce.lines.length, nLine, note)
+            assert.ok(!ce.lines.join().includes('SECRET-B'), note)
+        }
+    })
+
+    it('F4 例外所帶之標頭只留 retry-after 與 allow', async function() {
+        let e = Boom.tooManyRequests('x')
+        Object.assign(e.output.headers, { 'Retry-After': '5', 'X-Other': '1' })
+        let server = await mk(({ pm }) => pm.reject(e))
+        let r = await inj(server, 'GET', '/api/tab')
+        assert.strictEqual(r.status, 429)
+        assert.strictEqual(r.headers['retry-after'], '5')
+        assert.strictEqual('x-other' in r.headers, false)
+    })
+
+    it('F5 pm.resolve 無法送出之值: 500, 主控台一筆摘要而沒有堆疊', async function() {
+        let cir = {}
+        cir.self = cir
+        for (let [note, v, exp] of [['循環參照', cir, fails.badResponse], ['BigInt', { a: 1n }, fails.badResponse], ['函數', () => {}, fails.badResponse], ['undefined', undefined, fails.handlerError]]) {
+            let server = await mk(({ pm }) => pm.resolve(v), { funLog: undefined })
+            let ce = captureConsole('error')
+            let r
+            try {
+                r = await inj(server, 'GET', '/api/tab')
+            }
+            finally {
+                ce.restore()
+            }
+            assert.deepStrictEqual(sb(r), exp, note)
+            assert.strictEqual(ce.lines.length, 1, note)
+            assert.match(ce.lines[0], /^\[w-restapi\] request failed \{[^\n]*\}$/, note)
+            assert.ok(!ce.lines[0].includes('    at '), note)
+        }
+    })
+
+    it('F6 proc 以已凍結之 Error 拒絕(同步拋出、async 拋出、pm.reject): 500, 沒有未處理之拒絕', async function() {
+        let un = captureUnhandled()
+        try {
+            let e = Object.freeze(new Error('frozen'))
+            for (let [note, proc] of [
+                ['同步拋出', () => {
+                    throw e
+                }],
+                ['async 拋出', async () => {
+                    throw e
+                }],
+                ['pm.reject', ({ pm }) => pm.reject(e)],
+            ]) {
+                assert.deepStrictEqual(sb(await inj(await mk(proc), 'GET', '/api/tab', undefined, 2000)), fails.handlerError, note)
+            }
+            await wait(50)
+        }
+        finally {
+            un.stop()
+        }
+        assert.deepStrictEqual(un.list, [])
+    })
+
+    it('F7 成功之回覆: 狀態碼、本文與內容型別依 pm.resolve 所給者, proc 自己組成之回覆原樣送出', async function() {
+        for (let [note, proc, status, body, type] of [
+            ['物件', ({ pm }) => pm.resolve({ a: 1 }), 200, '{"a":1}', 'application/json; charset=utf-8'],
+            ['字串', ({ pm }) => pm.resolve('s'), 200, 's', 'text/html; charset=utf-8'],
+            ['null', ({ pm }) => pm.resolve(null), 204, '', undefined],
+            ['Buffer', ({ pm }) => pm.resolve(Buffer.from('b')), 200, 'b', 'application/octet-stream'],
+            ['自己之 409', ({ pm, res }) => pm.resolve(res.response({ my: 1 }).code(409)), 409, '{"my":1}', 'application/json; charset=utf-8'],
+        ]) {
+            let r = await inj(await mk(proc), 'GET', '/api/tab')
+            assert.deepStrictEqual([r.status, r.body, r.headers['content-type']], [status, body, type], note)
+        }
+    })
+
+    //viaHttp, 真正監聽後以fetch送出; 回傳{ status, type, body, recs }
+    async function viaHttp(proc) {
+        let { recs, funLog } = mkRecs()
+        let server = await mk(proc, { funLog })
+        await server.start()
+        try {
+            let r = await fetch(`${server.info.uri}/api/tab`)
+            let body = await r.text()
+            await wait(100)
+            return { status: r.status, type: r.headers.get('content-type'), body, recs: recs.map((v) => [v.safe.kind, v.safe.status]) }
+        }
+        finally {
+            await server.stop({ timeout: 10 })
+        }
+    }
+
+    for (let k of ['abandon', 'close']) {
+        it(`F9 不支援以 res.${k} 自行接手連線: 500, 一筆紀錄`, async function() {
+            let r = await viaHttp(({ pm, req, res }) => {
+                pm.resolve(res[k])
+                setTimeout(() => {
+                    if (!req.raw.res.headersSent) {
+                        req.raw.res.end('late')
+                    }
+                }, 50)
+            })
+            assert.deepStrictEqual(r, { ...fails.handlerError, type: 'application/json; charset=utf-8', recs: [['handlerError', 500]] })
+        })
+    }
+
+    it('F9 以 res.response(串流) 回覆: 200, 內容完整, 沒有紀錄', async function() {
+        let r = await viaHttp(({ pm, res }) => {
+            let st = new PassThrough()
+            st.write('data: 1\n\n')
+            pm.resolve(res.response(st).type('text/event-stream'))
+            setTimeout(() => st.end('data: 2\n\n'), 50)
+        })
+        assert.deepStrictEqual([r.status, r.type.split(';')[0], r.body, r.recs], [200, 'text/event-stream', 'data: 1\n\ndata: 2\n\n', []])
+    })
+
+})
+
+
+describe('routesToAPI: 回覆時限', function() {
+
+    watch()
+
+    it('T1 proc 不呼叫 pm: 七種路由皆於時限到期回 503, 各一筆紀錄', async function() {
+        let { recs, funLog } = mkRecs()
+        let server = await mk(() => {}, { funLog }, { replyTimeoutMs: 100 })
+        for (let h of hits) {
+            assert.deepStrictEqual(sb(await inj(server, h.method, h.url, h.payload)), fails.unavailable, h.name)
+            assert.deepStrictEqual(recs.splice(0).map((v) => v.safe), [{ kind: 'unavailable', reason: 'timeout.server reached', status: 503, route: routeOf(h), errType: 'Error' }], h.name)
+        }
+    })
+
+    for (let [name, late, reasons] of [
+        ['pm.resolve', (pm) => pm.resolve('late'), ['timeout.server reached']],
+        ['pm.reject', (pm) => pm.reject(new Error('late')), ['timeout.server reached', 'thrown after the request is over']],
+        ['拋錯', () => {
+            throw new Error('late')
+        }, ['timeout.server reached', 'thrown after the request is over']],
+    ]) {
+        it(`T2 到期後 proc 才${name}: 回覆仍為 503, 沒有未處理之拒絕, 紀錄 ${reasons.length} 筆`, async function() {
+            let un = captureUnhandled()
+            let con = captureAll()
+            let { recs, funLog } = mkRecs()
+            let done = false
+            try {
+                let server = await mk(async ({ pm }) => {
+                    await wait(250)
+                    done = true
+                    late(pm)
+                }, { funLog }, { replyTimeoutMs: 100 })
+                assert.deepStrictEqual(sb(await inj(server, 'POST', '/api/tab', { a: 1 })), fails.unavailable)
+                assert.strictEqual(done, false)
+                assert.ok(await waitFor(() => done))
+                await wait(100)
+            }
+            finally {
+                con.restore()
+                un.stop()
+            }
+            assert.deepStrictEqual(recs.map((v) => v.safe.reason), reasons)
+            assert.deepStrictEqual(un.list, [])
+            assert.deepStrictEqual(con.error, [])
+        })
+    }
+
+    it('T4 proc 於時限內稍後才 pm.resolve: 照常回覆', async function() {
+        let server = await mk(({ pm }) => {
+            setTimeout(() => pm.resolve('later'), 100)
+        }, {}, { replyTimeoutMs: 5000 })
+        assert.deepStrictEqual(sb(await inj(server, 'GET', '/api/tab')), { status: 200, body: 'later' })
+    })
+
+})
+
+
+describe('routesToAPI: proc 為 async 而拒絕', function() {
+
+    watch()
 
     for (let h of hits) {
         it(`${h.name}: async proc 拋錯, 請求以 500 結束(不懸置)`, async function() {

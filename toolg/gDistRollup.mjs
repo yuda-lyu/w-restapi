@@ -14,12 +14,16 @@ rollupFiles({
     globals: {
         'fs': 'fs',
         'path': 'path',
+        'crypto': 'crypto',
+        'http': 'http',
         '@hapi/hapi': '@hapi/hapi',
         '@hapi/inert': '@hapi/inert',
     },
     external: [
         'fs',
         'path',
+        'crypto',
+        'http',
         '@hapi/hapi',
         '@hapi/inert',
     ],

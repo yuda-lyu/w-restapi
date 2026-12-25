@@ -1,4 +1,6 @@
 import map from 'lodash-es/map.js'
+import getOptReader from 'wsemi/src/getOptReader.mjs'
+import isbol from 'wsemi/src/isbol.mjs'
 import isstr from 'wsemi/src/isstr.mjs'
 
 
@@ -67,14 +69,14 @@ function itemDelete(tag, col, colDescription, colType, token) {
 }
 
 
-//itemsGet, 查詢全部
-function itemsGet(tag, token) {
+//itemsGet, 查詢全部; 操作自帶之security優先於最上層者, 空陣列表示不送憑證, 故useAuth為true時不給
+function itemsGet(tag, token, useAuth) {
     return {
         tags: [tag],
         summary: `select all ${tag}(s)`,
         description: `select all ${tag}(s)`,
         parameters: [tokenParam(token)],
-        security: [],
+        ...(useAuth ? {} : { security: [] }),
         responses: responses(),
     }
 }
@@ -96,7 +98,7 @@ function itemsPost(tag, token, pj) {
 //genPathsOfRoute, 單一表產生之路徑項目[[路徑, 物件], ...]
 //  表名非字串或props無法以JSON表示(如undefined)者, 該表不產生路徑(同改前版本)
 //  欄位之名稱、說明或型別非字串者, 僅該欄不產生路徑(同改前版本); 欄位值為null或undefined時拋TypeError(同改前版本)
-function genPathsOfRoute(tag, props, token) {
+function genPathsOfRoute(tag, props, token, useAuth) {
 
     //cols
     let cols = map(props, (p, col) => {
@@ -114,7 +116,7 @@ function genPathsOfRoute(tag, props, token) {
     //items
     let es = []
     es.push([`/${tag}`, {
-        get: itemsGet(tag, token),
+        get: itemsGet(tag, token, useAuth),
         post: itemsPost(tag, token, pj),
         put: itemsPost(tag, token, pj),
     }])
@@ -136,12 +138,21 @@ function genPathsOfRoute(tag, props, token) {
 }
 
 
+//authParts, 以Authorization標頭驗證之宣告(Swagger 2.0沒有Bearer型別, 故為apiKey, 使用者須自行輸入Bearer與權杖)
+function authParts() {
+    return {
+        securityDefinitions: { Authorization: { type: 'apiKey', name: 'Authorization', in: 'header', description: 'Bearer <token>' } },
+        security: [{ Authorization: [] }],
+    }
+}
+
+
 //genSWJson
-function genSWJson(host, basePath, routes, token) {
+function genSWJson(host, basePath, routes, token, useAuth) {
 
     //paths(同一路徑重複時後者之值覆蓋前者, 位置維持首次出現處)
     let paths = {}
-    for (let es of map(routes, (v) => genPathsOfRoute(v.apiName, v.props, token))) {
+    for (let es of map(routes, (v) => genPathsOfRoute(v.apiName, v.props, token, useAuth))) {
         for (let [k, o] of es) {
             paths[k] = o
         }
@@ -158,6 +169,7 @@ function genSWJson(host, basePath, routes, token) {
         basePath: `/${basePath}`,
         schemes: ['http'],
         paths,
+        ...(useAuth ? authParts() : {}),
     }
 }
 
@@ -171,10 +183,14 @@ function genSWJson(host, basePath, routes, token) {
  * @param {String} [host='localhost:8080'] 輸入伺服器所在host字串，非字串視為未給，預設'localhost:8080'
  * @param {String} [apiParent='api'] 輸入api上層路徑字串，非字串視為未給，預設'api'
  * @param {Array} [routes=[]] 輸入Routes陣列，每個物件需有表名字串'apiName'、欄位物件'props'(各欄位物件之'type'與'description'為字串)，預設[]
- * @param {String} [token=''] 輸入呼叫api時的預設金鑰字串，作為各方法token參數之預設值，非字串視為未給，預設''
+ * @param {String} [token=''] 輸入各方法token查詢參數之預設值字串，會原文出現於輸出，故不可放真正之憑證，非字串視為未給，預設''
+ * @param {Object} [opt={}] 輸入設定物件，預設{}
+ * @param {Boolean} [opt.useAuth=false] 輸入是否宣告以Authorization標頭驗證布林值，恰為true才生效：最上層加入securityDefinitions與security，且各操作皆不帶security。Swagger 2.0沒有Bearer型別，故於文件頁之Authorize欄須輸入'Bearer <權杖>'。預設false
+ * @param {Boolean} [opt.debug=false] 輸入是否對無效或拼錯之鍵輸出警告布林值，恰為true才生效，預設false
+ * @param {Function} [opt.funLog=null] 輸入opt.debug之警告輸出函數，未給時寫主控台，預設null
  * @returns {Object} 回傳Swagger的設定物件
  */
-function routesToSwagger(host = 'localhost:8080', apiParent = 'api', routes = [], token = '') {
+function routesToSwagger(host = 'localhost:8080', apiParent = 'api', routes = [], token = '', opt = {}) {
     if (!isstr(host)) {
         host = 'localhost:8080'
     }
@@ -184,7 +200,8 @@ function routesToSwagger(host = 'localhost:8080', apiParent = 'api', routes = []
     if (!isstr(token)) {
         token = ''
     }
-    return genSWJson(host, apiParent, routes, token)
+    let useAuth = getOptReader('w-restapi routesToSwagger', opt, { known: ['useAuth'] })('useAuth', false, isbol, 'a boolean', 'false')
+    return genSWJson(host, apiParent, routes, token, useAuth)
 }
 
 

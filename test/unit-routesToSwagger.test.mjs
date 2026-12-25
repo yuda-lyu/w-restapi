@@ -1,5 +1,6 @@
 import fs from 'fs'
-import assert from 'assert'
+import assert from 'assert/strict'
+import getOptReader from 'wsemi/src/getOptReader.mjs'
 import routesToSwagger from '../src/routesToSwagger.mjs'
 import { cases } from './tools/swagger-cases.mjs'
 
@@ -28,6 +29,54 @@ describe('routesToSwagger: 現行正確行為(對改前src即綠)', function() {
 
         it('對拍基準涵蓋各案例(防止基準檔與案例清單脫鉤)', function() {
             assert.deepStrictEqual(Object.keys(golden), cases.map((c) => c.name))
+        })
+
+    })
+
+    describe('useAuth: 宣告以 Authorization 標頭驗證', function() {
+
+        //argsOf, 該案例之引數補至第4個, 再接第5個之opt
+        let argsOf = (c, opt) => [...Array.from({ length: 4 }, (v, i) => c.args[i]), opt]
+
+        //opsOf, 全部操作(各路徑之各方法)
+        let opsOf = (sw) => Object.values(sw.paths).flatMap((v) => Object.values(v))
+
+        for (let c of cases) {
+
+            it(`W1 案例 ${c.name}: useAuth 為 true 者只多出最上層兩鍵, 且任何操作都不帶 security`, function() {
+                let sw = routesToSwagger(...argsOf(c, { useAuth: true }))
+                let { securityDefinitions, security, ...rest } = sw
+                assert.deepStrictEqual(securityDefinitions, { Authorization: { type: 'apiKey', name: 'Authorization', in: 'header', description: 'Bearer <token>' } })
+                assert.deepStrictEqual(security, [{ Authorization: [] }])
+                assert.deepStrictEqual(opsOf(sw).filter((v) => 'security' in v), [])
+
+                //去掉兩鍵並補回「查詢全部」之security: []後, 同基準
+                for (let v of Object.values(rest.paths)) {
+                    if (v.get.summary.startsWith('select all ')) {
+                        v.get.security = []
+                    }
+                }
+                assert.deepStrictEqual(rest, golden[c.name])
+            })
+
+            it(`W2 案例 ${c.name}: useAuth 未給或不是 true 者, 輸出與基準逐位元組相同`, function() {
+                for (let opt of [undefined, {}, { useAuth: undefined }, { useAuth: false }, { useAuth: 'true' }, { useAuth: 1 }]) {
+                    assert.strictEqual(JSON.stringify(routesToSwagger(...argsOf(c, opt))), JSON.stringify(golden[c.name]), JSON.stringify(opt))
+                }
+            })
+
+        }
+
+        it('opt.debug 為 true: useAuth 無效或鍵名拼錯者各警告一則', function() {
+            let lines = []
+            getOptReader.resetWarned()
+            routesToSwagger('h', 'api', [], '', { debug: true, funLog: (msg) => lines.push(msg), useAuth: true })
+            assert.deepStrictEqual(lines, [])
+            routesToSwagger('h', 'api', [], '', { debug: true, funLog: (msg) => lines.push(msg), useAuth: 'SECRET-U', userAuth: 1 })
+            assert.deepStrictEqual(lines.sort(), [
+                '[w-restapi routesToSwagger] invalid opt.useAuth: must be a boolean, using default false',
+                '[w-restapi routesToSwagger] invalid opt.userAuth: unknown option, ignored',
+            ])
         })
 
     })

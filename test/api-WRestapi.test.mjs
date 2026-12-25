@@ -1,12 +1,30 @@
 import fs from 'fs'
 import path from 'path'
-import assert from 'assert'
+import assert from 'assert/strict'
+import getOptReader from 'wsemi/src/getOptReader.mjs'
 import WRestapi from '../src/WRestapi.mjs'
+import routesToAPI from '../src/routesToAPI.mjs'
 import routesToSwagger from '../src/routesToSwagger.mjs'
-import { mkTmp, rmTmp, cwdEnter, newServer, wait, waitFor, inj, findFreePort, stubHapiServer, captureHapiServer, captureConsole, captureUnhandled, startSrvChild, rawReq } from './tools/helper.mjs'
+import { fails, enterTmp, newServer, tableOf, wait, call, inj, sb, stubHapiServer, captureHapiServer, captureConsole, captureAll, captureUnhandled, watch } from './tools/helper.mjs'
 
 
 let NAME = 'api-WRestapi'
+
+
+//KEYS, 全部業務鍵, 依讀取次序
+let KEYS = ['serverHapi', 'port', 'docFolder', 'apiParent', 'routes', 'token', 'proc', 'verify', 'checkTimeoutMs', 'replyTimeoutMs', 'logDetail', 'funLog']
+
+
+//msgs, 各嚴格鍵之訊息全文
+let msgs = {
+    serverHapi: 'invalid opt.serverHapi: must be a hapi server',
+    docFolder: 'invalid opt.docFolder: must be a relative folder path separated by \'/\', each part a folder name other than \'.\' and \'..\'',
+    verify: 'invalid opt.verify: must be a function',
+    proc: 'invalid opt.proc: must be a function',
+    opt: 'invalid opt: must be a readable object',
+    props: (i) => `invalid opt.routes[${i}].props: must be an object of objects serializable to JSON`,
+}
+
 
 let propsTab = {
     id: { type: 'string', description: 'id description' },
@@ -19,31 +37,47 @@ let mkRoutes = () => [
 ]
 
 
-//capRoute, 可傳入 opt.serverHapi 之替身: 記錄 route 之引數
-function capRoute() {
-    let calls = []
-    return { calls, route: (a) => calls.push(a), ext: () => {} }
+//proc, 一般之處理函數
+let proc = ({ pm }) => pm.resolve('ok')
+
+
+//ErrLike, 具字串 name 與 message 而不是 Error 之類別(wsemi 之 isErr 對其實例回 true)
+class ErrLike {
+    name = 'ErrLike'
+    message = 'SECRET'
 }
 
 
-//tableOf, 路由陣列轉 '方法 路徑'
-let tableOf = (apis) => apis.map((v) => `${v.method} ${v.path}`)
+//quiet, 使啟動提示不印到主控台
+let quiet = { funLog: () => {} }
 
 
 //swOf, 讀 swagger.json(相對於工作目錄)
 let swOf = (fd = 'swdoc') => JSON.parse(fs.readFileSync(path.join(fd, 'swagger.json'), 'utf8'))
 
 
+//rejects, 呼叫本身不拋錯而回傳Promise, 且以訊息全文相等之Error拒絕
+let rejects = async (fun, msg, note) => {
+    let p
+    assert.doesNotThrow(() => {
+        p = fun()
+    }, note)
+    assert.ok(p instanceof Promise, `${note}: 須回傳Promise`)
+    let err = await p.then(() => null, (e) => e)
+    assert.ok(err instanceof Error, `${note}: 須以Error拒絕`)
+    assert.equal(err.message, msg, note)
+}
+
+
 describe('WRestapi', function() {
 
-    let dir
-    let back
+    watch()
+
+    let tmp
     let stub = null
 
     beforeEach(function() {
-        dir = mkTmp(NAME)
-        fs.mkdirSync(path.join(dir, 'swdoc'))
-        back = cwdEnter(dir) //swagger.json 之相對路徑落在暫存夾, 不碰專案根
+        tmp = enterTmp(NAME) //swagger.json 之相對路徑落在暫存夾, 不碰專案根
         stub = null
     })
 
@@ -51,553 +85,779 @@ describe('WRestapi', function() {
         if (stub) {
             stub.restore()
         }
-        back()
-        rmTmp(NAME)
+        tmp.leave()
     })
 
-    //stubOwn, 取代 Hapi.server(自行起服務之路徑不開埠)
+    //stubOwn, 自行起服務之路徑不開埠(只執行hapi之啟動檢查), 兩行網址不印出
     let stubOwn = () => {
         let s = stubHapiServer()
-        let cl = captureConsole('log') //自行起服務之路徑會印兩行網址
+        let cl = captureConsole('log')
         stub = {
             calls: s.calls,
-            exted: s.exted,
-            routed: s.routed,
+            servers: s.servers,
             lines: cl.lines,
             restore: () => {
                 s.restore()
                 cl.restore()
+                stub = null
             },
         }
         return stub
     }
 
+    //rejectsBoth, 自行起服務與掛到外部伺服器皆拒絕, 且無殘留: 不建立伺服器、外部伺服器沒有路由、沒有寫檔、沒有印網址
+    let rejectsBoth = async (mk, msg, note) => {
+        let s = stubOwn()
+        await rejects(() => WRestapi(mk({ ...quiet, routes: [], proc })), msg, `${note}(自行起服務)`)
+        assert.equal(s.calls.length, 0, note)
+        assert.deepEqual(s.lines, [], note)
+        let server = await newServer()
+        await rejects(() => WRestapi(mk({ ...quiet, serverHapi: server, routes: [], proc })), msg, `${note}(外部伺服器)`)
+        assert.equal(s.calls.length, 0, note)
+        assert.equal(server.table().length, 0, note)
+        assert.deepEqual(tmp.files(), [], note)
+        s.restore()
+    }
 
-    describe('現行正確行為(對改前src即綠)', function() {
 
-        it('回傳 undefined', function() {
-            let r = WRestapi({ serverHapi: capRoute(), routes: [], proc: () => {} })
-            assert.strictEqual(r, undefined)
+    describe('掛載與文件', function() {
+
+        it('掛到外部伺服器: resolve 之鍵恰為 server、gate, gate 之鍵恰為 route、table, server 即所給者', async function() {
+            let server = await newServer()
+            let r = await WRestapi({ ...quiet, serverHapi: server, routes: [], proc })
+            assert.deepEqual(Object.keys(r), ['server', 'gate'])
+            assert.deepEqual(Object.keys(r.gate), ['route', 'table'])
+            assert.equal(r.server, server)
+            assert.deepEqual(r.gate.table().map((v) => `${v.method} ${v.path} ${v.gate}`), ['GET /swdoc/{file*} public'])
         })
 
-        it('路由清單與次序: 第一條為文件靜態檔路由, 其後依 apiName 排序之各表路由', function() {
-            let sh = capRoute()
-            WRestapi({ serverHapi: sh, routes: mkRoutes(), proc: () => {} })
-            assert.strictEqual(sh.calls.length, 1)
-            let apis = sh.calls[0]
-            assert.strictEqual(apis[0].method, 'GET')
-            assert.strictEqual(apis[0].path, '/swdoc/{file*}')
-            assert.deepStrictEqual(apis[0].handler, { directory: { path: 'swdoc/' } })
-            assert.deepStrictEqual(tableOf(apis.slice(1)), [
+        it('路由清單: 文件靜態檔路由一條, 其餘為各表路由(不提供 DELETE all)', async function() {
+            let server = await newServer()
+            await WRestapi({ ...quiet, serverHapi: server, routes: mkRoutes(), proc })
+            assert.deepEqual(tableOf(server), [
+                'DELETE /api/abc/k/{k}',
+                'DELETE /api/tab/id/{id}',
+                'DELETE /api/tab/name/{name}',
                 'GET /api/abc',
                 'GET /api/abc/k/{k}',
-                'POST /api/abc',
-                'POST /api/abc/k/{k}',
-                'PUT /api/abc',
-                'PUT /api/abc/k/{k}',
-                'DELETE /api/abc/k/{k}',
                 'GET /api/tab',
                 'GET /api/tab/id/{id}',
                 'GET /api/tab/name/{name}',
+                'GET /swdoc/{file*}',
+                'POST /api/abc',
+                'POST /api/abc/k/{k}',
                 'POST /api/tab',
                 'POST /api/tab/id/{id}',
                 'POST /api/tab/name/{name}',
+                'PUT /api/abc',
+                'PUT /api/abc/k/{k}',
                 'PUT /api/tab',
                 'PUT /api/tab/id/{id}',
                 'PUT /api/tab/name/{name}',
-                'DELETE /api/tab/id/{id}',
-                'DELETE /api/tab/name/{name}',
             ])
         })
 
-        it('swagger.json 寫入 ./<docFolder>/, 內容為 4 空白縮排之 Swagger(host 為 localhost:<port>、依 apiName 排序)', function() {
-            WRestapi({ serverHapi: capRoute(), routes: mkRoutes(), token: 'defToken', port: 8123, apiParent: 'v1', docFolder: 'swdoc', proc: () => {} })
+        it('swagger.json 寫入 ./<docFolder>/, 內容為 4 空白縮排之 Swagger(host 為 localhost:<port>、依 apiName 排序)', async function() {
+            await WRestapi({ ...quiet, serverHapi: await newServer(), routes: mkRoutes(), token: 'defToken', port: 8123, apiParent: 'v1', docFolder: 'swdoc', proc })
             let text = fs.readFileSync(path.join('swdoc', 'swagger.json'), 'utf8')
             let sw = JSON.parse(text)
-            assert.strictEqual(text, JSON.stringify(sw, null, 4))
+            assert.equal(text, JSON.stringify(sw, null, 4))
             let sorted = mkRoutes().reverse()
-            assert.deepStrictEqual(sw, routesToSwagger('localhost:8123', 'v1', sorted, 'defToken'))
-            assert.strictEqual(sw.host, 'localhost:8123')
-            assert.strictEqual(sw.basePath, '/v1')
-            assert.deepStrictEqual(Object.keys(sw.paths).slice(0, 2), ['/abc', '/abc/k/{k}'])
+            assert.deepEqual(sw, routesToSwagger('localhost:8123', 'v1', sorted, 'defToken'))
+            assert.equal(sw.host, 'localhost:8123')
+            assert.equal(sw.basePath, '/v1')
+            assert.deepEqual(Object.keys(sw.paths).slice(0, 2), ['/abc', '/abc/k/{k}'])
         })
 
-        it('預設值: port 8080、apiParent api、token 空字串、docFolder swdoc', function() {
-            let sh = capRoute()
-            WRestapi({ serverHapi: sh, routes: mkRoutes(), proc: () => {} })
+        it('預設值: port 8080、apiParent api、token 空字串、docFolder swdoc', async function() {
+            let server = await newServer()
+            await WRestapi({ ...quiet, serverHapi: server, routes: mkRoutes(), proc })
             let sw = swOf()
-            assert.strictEqual(sw.host, 'localhost:8080')
-            assert.strictEqual(sw.basePath, '/api')
-            assert.strictEqual(sw.paths['/tab'].get.parameters[0].default, '')
-            assert.strictEqual(sh.calls[0][0].path, '/swdoc/{file*}')
+            assert.equal(sw.host, 'localhost:8080')
+            assert.equal(sw.basePath, '/api')
+            assert.equal(sw.paths['/tab'].get.parameters[0].default, '')
+            assert.ok(tableOf(server).includes('GET /swdoc/{file*}'))
         })
 
-        it('docFolder 為相對於工作目錄之路徑(可含子層)', function() {
+        it('docFolder 為相對於工作目錄之路徑(可含子層)', async function() {
             fs.mkdirSync(path.join('web', 'doc'), { recursive: true })
-            let sh = capRoute()
-            WRestapi({ serverHapi: sh, routes: [], docFolder: 'web/doc', proc: () => {} })
-            assert.strictEqual(sh.calls[0][0].path, '/web/doc/{file*}')
-            assert.deepStrictEqual(sh.calls[0][0].handler, { directory: { path: 'web/doc/' } })
-            assert.ok(fs.existsSync(path.join('web', 'doc', 'swagger.json')))
-            assert.ok(!fs.existsSync(path.join('swdoc', 'swagger.json')))
+            fs.writeFileSync(path.join('web', 'doc', 'hello.txt'), 'sub', 'utf8')
+            let server = await newServer()
+            await WRestapi({ ...quiet, serverHapi: server, routes: [], docFolder: 'web/doc', proc })
+            assert.deepEqual(tableOf(server), ['GET /web/doc/{file*}'])
+            assert.deepEqual(sb(await inj(server, 'GET', '/web/doc/hello.txt')), { status: 200, body: 'sub' })
+            assert.deepEqual(tmp.files(), ['web/doc/hello.txt', 'web/doc/swagger.json'])
         })
 
-        it('docFolder 不存在: 寫 swagger.json 即拋錯(ENOENT), 尚未掛路由', function() {
-            let sh = capRoute()
-            assert.throws(() => WRestapi({ serverHapi: sh, routes: [], docFolder: 'nofolder', proc: () => {} }), (e) => e.code === 'ENOENT')
-            assert.strictEqual(sh.calls.length, 0)
+        it('docFolder 之寫檔與文件頁為同一資料夾: 外部伺服器設有 routes.files.relativeTo、工作目錄含空白與中文、掛入後才變更工作目錄者亦同', async function() {
+            for (let sub of ['a', '工作 夾']) {
+                for (let hasRel of [false, true]) {
+                    let dir = path.join(tmp.dir, sub, String(hasRel))
+                    fs.mkdirSync(path.join(dir, 'web', 'doc'), { recursive: true })
+                    fs.mkdirSync(path.join(dir, 'pub', 'web', 'doc'), { recursive: true })
+                    fs.writeFileSync(path.join(dir, 'pub', 'web', 'doc', 'other.txt'), 'other', 'utf8')
+                    process.chdir(dir)
+                    let server = await newServer(hasRel ? { routes: { files: { relativeTo: path.join(dir, 'pub') } } } : {})
+                    await WRestapi({ ...quiet, serverHapi: server, routes: mkRoutes(), docFolder: 'web/doc', proc })
+                    process.chdir(tmp.dir)
+                    let note = `${sub} ${hasRel}`
+                    let text = fs.readFileSync(path.join(dir, 'web', 'doc', 'swagger.json'), 'utf8')
+                    assert.deepEqual(sb(await inj(server, 'GET', '/web/doc/swagger.json')), { status: 200, body: text }, note)
+                    assert.deepEqual(sb(await inj(server, 'GET', '/web/doc/other.txt')), fails.notFound, note)
+                }
+            }
         })
 
-        it('serverHapi 有給: 只呼叫其 route 一次, 不自行起服務', async function() {
+        it('serverHapi 有給: 路由掛到該伺服器, 不自行起服務', async function() {
             let s = stubOwn()
-            let sh = capRoute()
-            WRestapi({ serverHapi: sh, routes: [], proc: () => {} })
+            let server = await newServer()
+            await WRestapi({ ...quiet, serverHapi: server, routes: [], proc })
             await wait(50)
-            assert.strictEqual(sh.calls.length, 1)
-            assert.strictEqual(s.calls.length, 0)
+            assert.equal(server.table().length, 1)
+            assert.equal(s.calls.length, 0)
         })
 
         it('以真 hapi 掛載: proc 收到請求並回應; 同步拋錯為 500; 不提供 DELETE all; 靜態檔由 docFolder 提供', async function() {
             let server = await newServer()
             let got = []
-            let proc = (o) => {
-                got.push({ method: o.method, apiName: o.apiName, propName: o.propName, propValue: o.propValue, payload: o.payload })
-                if (o.propValue === 'boom') {
-                    throw new Error('sync boom')
-                }
-                o.pm.resolve(`ok:${o.method}`)
-            }
-            WRestapi({ serverHapi: server, routes: mkRoutes(), proc })
+            await WRestapi({
+                ...quiet,
+                serverHapi: server,
+                routes: mkRoutes(),
+                proc: (o) => {
+                    got.push({ method: o.method, apiName: o.apiName, propName: o.propName, propValue: o.propValue, payload: o.payload })
+                    if (o.propValue === 'boom') {
+                        throw new Error('sync boom')
+                    }
+                    o.pm.resolve(`ok:${o.method}`)
+                },
+            })
             fs.writeFileSync(path.join('swdoc', 'hello.txt'), 'hi', 'utf8')
             let r1 = await inj(server, 'POST', '/api/tab/id/a1', { x: 1 })
-            assert.strictEqual(r1.status, 200)
-            assert.strictEqual(r1.body, 'ok:POST')
-            assert.deepStrictEqual(got[0], { method: 'POST', apiName: 'tab', propName: 'id', propValue: 'a1', payload: { x: 1 } })
-            assert.strictEqual((await inj(server, 'GET', '/api/tab/id/boom')).status, 500)
-            assert.strictEqual((await inj(server, 'DELETE', '/api/tab')).status, 404)
+            assert.equal(r1.status, 200)
+            assert.equal(r1.body, 'ok:POST')
+            assert.deepEqual(got[0], { method: 'POST', apiName: 'tab', propName: 'id', propValue: 'a1', payload: { x: 1 } })
+            assert.equal((await inj(server, 'GET', '/api/tab/id/boom')).status, 500)
+            assert.equal((await inj(server, 'DELETE', '/api/tab')).status, 404)
             let r2 = await inj(server, 'GET', '/swdoc/hello.txt')
-            assert.strictEqual(r2.status, 200)
-            assert.strictEqual(r2.body, 'hi')
+            assert.equal(r2.status, 200)
+            assert.equal(r2.body, 'hi')
         })
 
-        it('自行起服務(真實執行): 數字 port、印出兩行網址、CORS 啟用、請求可達 proc、swagger host 為該 port', async function() {
-            let port = await findFreePort(18700) //>= 8000 且先確認未被占用
-            let cap = captureHapiServer()
-            let cl = captureConsole('log')
-            let server = null
+        it('自行起服務(真實執行): 數字 port 生效、印出兩行網址、CORS 啟用、請求可達 proc、swagger host 為該 port', async function() {
+            let cap = captureHapiServer() //實際監聽臨時埠; 所給之埠真的用於監聽者見R2(該埠被占用即拒絕)
+            let con = captureAll()
             try {
-                WRestapi({ port, routes: mkRoutes(), proc: ({ pm, method, propValue }) => pm.resolve(`real:${method}:${propValue}`) })
-                assert.ok(await waitFor(() => cl.lines.length >= 2), '應印出兩行網址')
-                server = cap.servers[0]
-                assert.ok(await waitFor(() => server.info.started > 0), '伺服器已啟動')
-                assert.strictEqual(server.info.port, port)
-                assert.strictEqual(cl.lines.length, 2)
-                assert.strictEqual(cl.lines[0], `Server running at: ${server.info.uri}`)
-                assert.strictEqual(cl.lines[1], `Server for API Documents running at: ${server.info.uri}/swdoc/index.html`)
-                let r = await fetch(`http://localhost:${port}/api/tab/id/a9`, { headers: { 'Origin': 'http://other.example' } })
-                assert.strictEqual(r.status, 200)
-                assert.strictEqual(await r.text(), 'real:GET:a9')
-                assert.ok(r.headers.get('access-control-allow-origin'), 'CORS 啟用')
-                let pf = await fetch(`http://localhost:${port}/api/tab`, { method: 'OPTIONS', headers: { 'Origin': 'http://other.example', 'Access-Control-Request-Method': 'POST' } })
+                await WRestapi({ port: 8124, routes: mkRoutes(), proc: ({ pm, method, propValue }) => pm.resolve(`real:${method}:${propValue}`) })
+                let server = cap.servers[0]
+                assert.ok(server.info.started > 0, '伺服器已啟動')
+                assert.deepEqual(cap.calls, [{ port: 8124, debug: false }])
+                let { port } = server.info
+                assert.deepEqual(con.log, [`Server running at: ${server.info.uri}`, `Server for API Documents running at: ${server.info.uri}/swdoc/index.html`])
+                let r = await fetch(`http://127.0.0.1:${port}/api/tab/id/a9`, { headers: { 'Origin': 'http://other.example' } })
+                assert.equal(r.status, 200)
+                assert.equal(await r.text(), 'real:GET:a9')
+                assert.equal(r.headers.get('access-control-allow-origin'), 'http://other.example')
+                let pf = await fetch(`http://127.0.0.1:${port}/api/tab`, { method: 'OPTIONS', headers: { 'Origin': 'http://other.example', 'Access-Control-Request-Method': 'POST' } })
                 assert.ok(pf.status < 300)
                 assert.ok(pf.headers.get('access-control-allow-methods'))
-                assert.strictEqual(swOf().host, `localhost:${port}`)
+                assert.equal(swOf().host, 'localhost:8124')
             }
             finally {
-                cl.restore()
-                for (let s of cap.servers) {
-                    await s.stop()
-                }
+                con.restore()
                 cap.restore()
+                for (let s of cap.servers) {
+                    await s.stop({ timeout: 10 })
+                }
             }
         })
 
-        it('自行起服務: 以 routes: { cors: true } 與給定之 port 建立 hapi 伺服器', async function() {
+        it('自行起服務: 以給定之 port 建立 hapi 伺服器並關閉其除錯輸出(CORS 由關卡處理, 不於此設定)', async function() {
             let s = stubOwn()
-            WRestapi({ port: 8123, routes: [], proc: () => {} })
-            assert.ok(await waitFor(() => s.routed.length === 1))
-            assert.deepStrictEqual(s.calls, [{ port: 8123, routes: { cors: true } }])
+            await WRestapi({ ...quiet, port: 8123, routes: [], proc })
+            assert.deepEqual(s.calls, [{ port: 8123, debug: false }])
+            assert.deepEqual(tableOf(s.servers[0]), ['GET /swdoc/{file*}'])
         })
 
     })
 
 
-    describe('P3 選項(未標[改前即綠]者對改前src轉紅)', function() {
+    describe('選項: 讀取與預設', function() {
 
-        it('不寫回呼叫端之 opt: 鍵、值與 routes 之陣列內容與順序皆不變', function() {
+        it('不寫回呼叫端之 opt: 鍵、值與 routes 之陣列內容與順序皆不變', async function() {
             let routes = [{ apiName: 'b', props: {} }, { apiName: 'a', props: {} }]
-            let opt = { serverHapi: capRoute(), routes }
+            let opt = { ...quiet, serverHapi: await newServer(), routes, proc }
             let keys = Object.keys(opt)
-            WRestapi(opt)
-            assert.deepStrictEqual(Object.keys(opt), keys)
-            assert.strictEqual(opt.routes, routes)
-            assert.deepStrictEqual(routes.map((v) => v.apiName), ['b', 'a'])
+            await WRestapi(opt)
+            assert.deepEqual(Object.keys(opt), keys)
+            assert.equal(opt.routes, routes)
+            assert.deepEqual(routes.map((v) => v.apiName), ['b', 'a'])
+            assert.deepEqual(Object.keys(swOf().paths), ['/a', '/b'])
         })
 
-        it('凍結之 opt 與 routes 亦可使用(不寫入)', function() {
+        it('凍結之 opt 與 routes 亦可使用(不寫入)', async function() {
             let routes = Object.freeze([Object.freeze({ apiName: 'b', props: Object.freeze({}) }), Object.freeze({ apiName: 'a', props: Object.freeze({}) })])
-            let sh = capRoute()
-            WRestapi(Object.freeze({ serverHapi: sh, routes }))
-            assert.deepStrictEqual(tableOf(sh.calls[0].slice(1)).slice(0, 1), ['GET /api/a'])
+            let server = await newServer()
+            await WRestapi(Object.freeze({ ...quiet, serverHapi: server, routes, proc }))
+            assert.deepEqual(tableOf(server).slice(0, 2), ['GET /api/a', 'GET /api/b'])
         })
 
-        it('每個鍵只讀一次(opt 之存取器各被呼叫一次), 順序為各業務鍵依序、debug 最後', function() {
-            let n = {}
+        it('O5 每個鍵只讀一次, 次序為各業務鍵依序、debug 最後; 其後變為無效者用第一次之值', async function() {
+            let server = await newServer()
             let order = []
             let opt = {}
-            let vals = { serverHapi: capRoute(), port: 8124, docFolder: 'swdoc', apiParent: 'v2', routes: [], token: 't', proc: () => {}, debug: false }
+            let vals = {
+                serverHapi: server,
+                port: 8124,
+                docFolder: 'swdoc',
+                apiParent: 'v2',
+                routes: [{ apiName: 't', props: {} }],
+                token: 'tk',
+                proc: ({ pm }) => pm.resolve('first'),
+                verify: () => true,
+                checkTimeoutMs: 5000,
+                replyTimeoutMs: 1234,
+                logDetail: true,
+                funLog: () => {},
+                debug: false,
+            }
+            assert.deepEqual(Object.keys(vals), [...KEYS, 'debug'])
             for (let k of Object.keys(vals)) {
-                n[k] = 0
                 Object.defineProperty(opt, k, {
                     enumerable: true,
                     get() {
-                        n[k]++
                         order.push(k)
-                        return vals[k]
+                        return order.filter((v) => v === k).length === 1 ? vals[k] : 5
                     },
                 })
             }
-            WRestapi(opt)
-            assert.deepStrictEqual(n, { serverHapi: 1, port: 1, docFolder: 1, apiParent: 1, routes: 1, token: 1, proc: 1, debug: 1 })
-            assert.deepStrictEqual(order, ['serverHapi', 'port', 'docFolder', 'apiParent', 'routes', 'token', 'proc', 'debug'])
+            await WRestapi(opt)
+            assert.deepEqual(order, [...KEYS, 'debug'])
+            assert.deepEqual(server.table().map((v) => `${v.method} ${v.path} ${v.settings.timeout.server}`).sort(), ['get /swdoc/{file*} false', 'get /v2/t 1234', 'post /v2/t 1234', 'put /v2/t 1234'])
+            assert.equal(swOf().host, 'localhost:8124')
+            assert.equal(swOf().paths['/t'].get.parameters[0].default, 'tk')
+            assert.deepEqual(sb(await inj(server, 'GET', '/v2/t')), { status: 200, body: 'first' })
+            assert.deepEqual(order, [...KEYS, 'debug'], '請求時不再讀取')
         })
 
-        it('[改前即綠] serverHapi 為帶 route 與 ext 函數之函數型物件: 視為有效(只呼叫其 route 一次, 不自行起服務)', function() {
-            let calls = []
-            let sh = Object.assign(() => {}, { route: (a) => calls.push(a), ext: () => {} })
+        it('O6 opt.debug 為 true: 有效選項不警告; 無效值各輸出一則固定詞彙之警告(不含輸入值)並取預設; 拼錯之鍵提示', async function() {
+            let PFX = '[w-restapi WRestapi] '
+            let lines = []
+            let funLog = (msg) => {
+                if (msg.startsWith(PFX)) {
+                    lines.push(msg)
+                }
+            }
+            getOptReader.resetWarned() //警告依tag與鍵每行程只出一次, 他檔於同一行程先出過者須重設
+
+            //有效者先跑, 才抓得到「對有效值亦警告」之錯
+            await WRestapi({ debug: true, funLog, serverHapi: await newServer(), port: 8124, docFolder: 'swdoc', apiParent: 'v2', routes: [], token: 't', proc, verify: () => true, checkTimeoutMs: 5, replyTimeoutMs: 5, logDetail: true })
+            assert.deepEqual(lines, [])
+
+            //無效者(自行起服務)
             let s = stubOwn()
-            WRestapi({ serverHapi: sh, routes: [], proc: () => {} })
-            assert.strictEqual(calls.length, 1)
-            assert.strictEqual(s.calls.length, 0)
-        })
-
-        it('opt.debug 為 true: 有效選項不警告; 無效值各輸出一則固定詞彙之警告(不含輸入值)並取預設', async function() {
-            let msgs = []
-            let funLog = (m) => msgs.push(m)
-
-            //有效者先跑(警告依 tag 與鍵每行程只出一次, 先跑有效者才抓得到「對有效值亦警告」之錯)
-            WRestapi({ debug: true, funLog, serverHapi: capRoute(), port: 8124, docFolder: 'swdoc', apiParent: 'v2', routes: [], token: 't', proc: () => {} })
-            assert.deepStrictEqual(msgs, [])
-
-            //無效者(未給 serverHapi => 自行起服務, 以替身取代 hapi)
-            let s = stubOwn()
-            WRestapi({ debug: true, funLog, port: 'SECRET-PORT', docFolder: 'swdoc', apiParent: 5, routes: 'SECRET-ROUTES', token: 6, proc: 'SECRET-PROC' })
-            assert.ok(await waitFor(() => s.routed.length === 1))
-            assert.deepStrictEqual(msgs, [
-                '[w-restapi WRestapi] invalid opt.port: must be an integer from 1 to 65535, using default 8080',
-                '[w-restapi WRestapi] invalid opt.apiParent: must be a non-empty string, using default \'api\'',
-                '[w-restapi WRestapi] invalid opt.routes: must be an array, using default []',
-                '[w-restapi WRestapi] invalid opt.token: must be a string, using default \'\'',
-                '[w-restapi WRestapi] invalid opt.proc: must be a function, using default a no-op function',
+            await WRestapi({ debug: true, funLog, port: 'SECRET-PORT', docFolder: 'swdoc', apiParent: 5, routes: 'SECRET-ROUTES', token: 6, proc, verify: () => true, checkTimeoutMs: 'SECRET-CHECK', replyTimeoutMs: 'SECRET-REPLY', logDetail: 'SECRET-DETAIL', Verify: 'SECRET-TYPO' })
+            assert.deepEqual(lines.sort(), [
+                `${PFX}invalid opt.Verify: unknown option, ignored`,
+                `${PFX}invalid opt.apiParent: must be a non-empty string, using default 'api'`,
+                `${PFX}invalid opt.checkTimeoutMs: must be an integer from 1 to 2147483647, using default 10000`,
+                `${PFX}invalid opt.logDetail: must be a boolean, using default false`,
+                `${PFX}invalid opt.port: must be an integer from 1 to 65535, using default 8080`,
+                `${PFX}invalid opt.replyTimeoutMs: must be an integer from 1 to 2147483647, using default 60000`,
+                `${PFX}invalid opt.routes: must be an array, using default []`,
+                `${PFX}invalid opt.token: must be a string, using default ''`,
             ])
-            assert.ok(!msgs.join('\n').includes('SECRET'))
-            assert.strictEqual(s.calls[0].port, 8080)
+            assert.deepEqual(s.calls, [{ port: 8080, debug: false }])
+        })
+
+        it('O6 opt.debug 為 true: funLog 無效者由 console.warn 警告並取預設; replyTimeoutMs 之警告寫明所用之預設', async function() {
+            getOptReader.resetWarned()
+            let cw = captureConsole('warn')
+            try {
+                await WRestapi({ debug: true, funLog: 'SECRET-LOG', serverHapi: await newServer({ routes: { timeout: { server: 200 } } }), routes: [], proc, verify: () => true, replyTimeoutMs: 0 })
+            }
+            finally {
+                cw.restore()
+            }
+            let lines = cw.lines.map((v) => v.split(' {"fn":')[0]).filter((v) => v.startsWith('[w-restapi WRestapi] '))
+            assert.deepEqual(lines, [
+                '[w-restapi WRestapi] invalid opt.replyTimeoutMs: must be an integer from 1 to 2147483647, using default 200',
+                '[w-restapi WRestapi] invalid opt.funLog: must be a function, using default none',
+            ])
+        })
+
+        it('O4 checkTimeoutMs 之範圍為 1 至 2147483647: 範圍內(含數字字串)不警告, 範圍外或小數警告並取預設', async function() {
+            for (let [v, isValid] of [[1, true], ['5', true], [2147483647, true], [0, false], [-1, false], [1.5, false], [2147483648, false]]) {
+                getOptReader.resetWarned()
+                let lines = []
+                let funLog = (msg) => {
+                    if (msg.startsWith('[w-restapi WRestapi] ')) {
+                        lines.push(msg)
+                    }
+                }
+                await WRestapi({ debug: true, funLog, serverHapi: await newServer(), routes: [], proc, verify: () => true, checkTimeoutMs: v })
+                assert.deepEqual(lines, isValid ? [] : ['[w-restapi WRestapi] invalid opt.checkTimeoutMs: must be an integer from 1 to 2147483647, using default 10000'], String(v))
+            }
+        })
+
+        it('opt.debug 未給: 無效值不警告', async function() {
+            getOptReader.resetWarned()
+            let got = []
+            await WRestapi({ funLog: (msg) => got.push(msg), serverHapi: await newServer(), port: 'x', routes: 5, proc, verify: () => true, checkTimeoutMs: 0, Verify: 1 })
+            assert.deepEqual(got.filter((v) => v.startsWith('[w-restapi WRestapi] ')), [])
         })
 
         it('port 為數字字串(含頭尾空白): 轉為數值後交給 hapi, swagger host 同', async function() {
             for (let [pv, exp] of [['8081', 8081], [' 8082 ', 8082], ['8.083e3', 8083], [8084, 8084]]) {
                 let s = stubOwn()
-                WRestapi({ port: pv, routes: [], proc: () => {} })
-                assert.ok(await waitFor(() => s.calls.length === 1))
-                assert.strictEqual(s.calls[0].port, exp)
-                assert.strictEqual(swOf().host, `localhost:${exp}`)
+                await WRestapi({ ...quiet, port: pv, routes: [], proc })
+                assert.deepEqual(s.calls, [{ port: exp, debug: false }])
+                assert.equal(swOf().host, `localhost:${exp}`)
                 s.restore()
-                stub = null
             }
         })
 
         it('port 無效(非數字、0、負數、超過 65535、小數、布林、物件): 視為未給, 用預設 8080', async function() {
             for (let pv of ['abc', '', '0x1F90', 0, -1, 70000, 65536, 80.5, true, {}, [], '8080abc', NaN, Infinity]) {
                 let s = stubOwn()
-                WRestapi({ port: pv, routes: [], proc: () => {} })
-                assert.ok(await waitFor(() => s.calls.length === 1), String(pv))
-                assert.strictEqual(s.calls[0].port, 8080, String(pv))
-                assert.strictEqual(swOf().host, 'localhost:8080', String(pv))
+                await WRestapi({ ...quiet, port: pv, routes: [], proc })
+                assert.deepEqual(s.calls, [{ port: 8080, debug: false }], String(pv))
+                assert.equal(swOf().host, 'localhost:8080', String(pv))
                 s.restore()
-                stub = null
             }
         })
 
-        it('routes 非陣列: 視為 [](只有文件靜態檔路由), 不拋錯', function() {
+        it('routes 非陣列: 視為 [](只有文件靜態檔路由), 不拒絕', async function() {
             for (let rt of ['ab', { apiName: 'x', props: {} }, 5, true, null, undefined, () => {}]) {
-                let sh = capRoute()
-                WRestapi({ serverHapi: sh, routes: rt, proc: () => {} })
-                assert.deepStrictEqual(tableOf(sh.calls[0]), ['GET /swdoc/{file*}'])
-                assert.deepStrictEqual(Object.keys(swOf().paths), [])
-            }
-        })
-
-        it('docFolder 給了而無效: 即拋錯(固定訊息、不回顯值), 先於任何副作用', function() {
-            let bad = [5, true, {}, [], ' ', '', '\t', '/abs', '\\abs', 'C:/abs', 'C:rel', 'C:\\abs', '\\\\srv\\share', '..', '../x', 'a/../b', 'a\\..\\b', './..', 'x\0y']
-            for (let v of bad) {
-                let sh = capRoute()
-                let s = stubOwn()
-                assert.throws(() => WRestapi({ serverHapi: sh, routes: [], docFolder: v, proc: () => {} }), (e) => {
-                    assert.strictEqual(e.message, 'invalid opt.docFolder: must be a relative folder path without \'..\'')
-                    return true
-                }, JSON.stringify(v))
-                assert.strictEqual(sh.calls.length, 0)
-                assert.strictEqual(s.calls.length, 0)
-                assert.ok(!fs.existsSync(path.join('swdoc', 'swagger.json')), `${JSON.stringify(v)}: 不得寫檔`)
-                s.restore()
-                stub = null
-            }
-        })
-
-        it('docFolder 無效之訊息不含輸入值', function() {
-            assert.throws(() => WRestapi({ serverHapi: capRoute(), routes: [], docFolder: '../SECRET-ABC-123' }), (e) => {
-                assert.ok(!e.message.includes('SECRET-ABC-123'))
-                return true
-            })
-        })
-
-        it('[改前即綠] docFolder 未給(undefined、null): 取預設 swdoc', function() {
-            for (let v of [undefined, null]) {
-                let sh = capRoute()
-                WRestapi({ serverHapi: sh, routes: [], docFolder: v, proc: () => {} })
-                assert.strictEqual(sh.calls[0][0].path, '/swdoc/{file*}')
-                assert.ok(fs.existsSync(path.join('swdoc', 'swagger.json')))
-                fs.rmSync(path.join('swdoc', 'swagger.json'))
-            }
-        })
-
-        it('[改前即綠] docFolder 之子層與含點之名稱仍可用(不誤拒)', function() {
-            fs.mkdirSync(path.join('a.b', 'c..d'), { recursive: true })
-            let sh = capRoute()
-            WRestapi({ serverHapi: sh, routes: [], docFolder: 'a.b/c..d', proc: () => {} })
-            assert.ok(fs.existsSync(path.join('a.b', 'c..d', 'swagger.json')))
-        })
-
-        it('apiParent 非字串或空字串: 用預設 api; 字串照用', function() {
-            for (let v of [5, true, {}, [], '', null, undefined]) {
-                let sh = capRoute()
-                WRestapi({ serverHapi: sh, routes: [{ apiName: 't', props: {} }], apiParent: v, proc: () => {} })
-                assert.strictEqual(sh.calls[0][1].path, '/api/t', String(v))
-                assert.strictEqual(swOf().basePath, '/api')
-            }
-            let sh2 = capRoute()
-            WRestapi({ serverHapi: sh2, routes: [{ apiName: 't', props: {} }], apiParent: 'v1', proc: () => {} })
-            assert.strictEqual(sh2.calls[0][1].path, '/v1/t')
-        })
-
-        it('token 非字串: 用預設空字串(不拋錯); 字串(含空字串)照用', function() {
-            let r = [{ apiName: 't', props: propsTab }]
-            for (let v of [5, true, {}, [], null, undefined]) {
-                WRestapi({ serverHapi: capRoute(), routes: r, token: v, proc: () => {} })
-                assert.strictEqual(swOf().paths['/t'].get.parameters[0].default, '', String(v))
-            }
-            WRestapi({ serverHapi: capRoute(), routes: r, token: 'abc', proc: () => {} })
-            assert.strictEqual(swOf().paths['/t'].get.parameters[0].default, 'abc')
-        })
-
-        it('[改前即綠] proc 非函數: 視為未給(不拋錯, 路由仍註冊); 請求不被代為結束', async function() {
-            for (let v of ['x', 5, {}, null, undefined, true]) {
                 let server = await newServer()
-                WRestapi({ serverHapi: server, routes: [{ apiName: 't', props: {} }], proc: v })
-                assert.strictEqual(await inj(server, 'GET', '/api/t', undefined, 100), 'HANG', String(v))
+                await WRestapi({ ...quiet, serverHapi: server, routes: rt, proc })
+                assert.deepEqual(tableOf(server), ['GET /swdoc/{file*}'])
+                assert.deepEqual(Object.keys(swOf().paths), [])
             }
         })
 
-        it('serverHapi 無效(非物件、缺 route 或 ext 函數): 同步拋錯, 不另起服務, 不寫 swagger.json', async function() {
-            for (let v of ['SECRET-SH', 5, {}, { route: 1 }, true, () => {}, { route: 1, ext: () => {} }, { ext: () => {} }, { route: () => {} }, { route: () => {}, ext: 1 }]) {
-                let s = stubOwn()
-                fs.rmSync('swdoc/swagger.json', { force: true })
-                assert.throws(() => WRestapi({ serverHapi: v, routes: [], proc: () => {} }), (e) => e.message === 'invalid opt.serverHapi: must be an object with route and ext functions', String(v))
-                await new Promise((resolve) => setImmediate(resolve))
-                assert.strictEqual(s.calls.length, 0, '不得自行起服務')
-                assert.ok(!fs.existsSync('swdoc/swagger.json'))
-                s.restore()
-                stub = null
+        it('routes 元素之 props 未給、為 null 或為空物件者沒有欄位; 欄位定義為空物件、類別實例、有其他鍵者皆可用(不誤拒)', async function() {
+            class Field {
+                type = 'string'
+                description = 'd'
+            }
+            class Fields {
+                id = propsTab.id
+                toJSON() {
+                    return { id: this.id }
+                }
+            }
+            for (let [note, el, cols] of [
+                ['未給', { apiName: 't' }, []],
+                ['null', { apiName: 't', props: null }, []],
+                ['空物件', { apiName: 't', props: {} }, []],
+                ['欄位為空物件', { apiName: 't', props: { id: {} } }, ['id']],
+                ['欄位為類別實例', { apiName: 't', props: { id: new Field() } }, ['id']],
+                ['有其他鍵', { apiName: 't', props: { id: { ...propsTab.id, enum: ['a'], f: () => {} } }, other: 1 }, ['id']],
+                ['欄位名為 length', { apiName: 't', props: { length: propsTab.id, id: propsTab.id } }, ['id', 'length']],
+                ['props 為有 toJSON 之類別實例', { apiName: 't', props: new Fields() }, ['id']],
+            ]) {
+                let server = await newServer()
+                await WRestapi({ ...quiet, serverHapi: server, routes: [el], proc })
+                assert.deepEqual(tableOf(server).filter((v) => v.startsWith('GET /api/')), ['GET /api/t', ...cols.map((c) => `GET /api/t/${c}/{${c}}`)], note)
+            }
+        })
+
+        it('apiParent 非字串或空字串: 用預設 api; 字串照用', async function() {
+            for (let [v, exp] of [[5, 'api'], [true, 'api'], [{}, 'api'], [[], 'api'], ['', 'api'], [null, 'api'], [undefined, 'api'], ['v1', 'v1']]) {
+                let server = await newServer()
+                await WRestapi({ ...quiet, serverHapi: server, routes: [{ apiName: 't', props: {} }], apiParent: v, proc })
+                assert.ok(tableOf(server).includes(`GET /${exp}/t`), String(v))
+                assert.equal(swOf().basePath, `/${exp}`)
+            }
+        })
+
+        it('token 非字串: 用預設空字串(不拒絕); 字串(含空字串)照用', async function() {
+            let r = [{ apiName: 't', props: propsTab }]
+            for (let [v, exp] of [[5, ''], [true, ''], [{}, ''], [[], ''], [null, ''], [undefined, ''], ['', ''], ['abc', 'abc']]) {
+                await WRestapi({ ...quiet, serverHapi: await newServer(), routes: r, token: v, proc })
+                assert.equal(swOf().paths['/t'].get.parameters[0].default, exp, String(v))
             }
         })
 
         it('serverHapi 為 undefined 或 null: 視為未給, 自行起服務', async function() {
             for (let v of [undefined, null]) {
                 let s = stubOwn()
-                WRestapi({ serverHapi: v, routes: [], proc: () => {} })
-                assert.ok(await waitFor(() => s.calls.length === 1), String(v))
+                await WRestapi({ ...quiet, serverHapi: v, routes: [], proc })
+                assert.equal(s.calls.length, 1, String(v))
                 s.restore()
-                stub = null
             }
         })
 
-        it('opt 未給或為 null: 全部取預設(自行起服務於 8080)', async function() {
-            for (let o of [undefined, null]) {
+        it('只給 proc: 其餘全部取預設(自行起服務於 8080, 文件於 swdoc)', async function() {
+            let s = stubOwn()
+            let cw = captureConsole('warn')
+            try {
+                await WRestapi({ proc })
+            }
+            finally {
+                cw.restore()
+            }
+            assert.deepEqual(s.calls, [{ port: 8080, debug: false }])
+            assert.equal(swOf().host, 'localhost:8080')
+            assert.deepEqual(tableOf(s.servers[0]), ['GET /swdoc/{file*}'])
+        })
+
+        it('docFolder 未給(undefined、null): 取預設 swdoc', async function() {
+            for (let v of [undefined, null]) {
+                let server = await newServer()
+                await WRestapi({ ...quiet, serverHapi: server, routes: [], docFolder: v, proc })
+                assert.deepEqual(tableOf(server), ['GET /swdoc/{file*}'])
+                assert.ok(fs.existsSync(path.join('swdoc', 'swagger.json')))
+                fs.rmSync(path.join('swdoc', 'swagger.json'))
+            }
+        })
+
+        it('O8 docFolder 之子層與含點之名稱可用(不誤拒)', async function() {
+            for (let v of ['swdoc', 'web/doc', 'a.b/c..d']) {
+                fs.mkdirSync(v, { recursive: true })
+                let server = await newServer()
+                await WRestapi({ ...quiet, serverHapi: server, routes: [], docFolder: v, proc })
+                assert.deepEqual(tableOf(server), [`GET /${v}/{file*}`])
+                assert.equal(sb(await inj(server, 'GET', `/${v}/swagger.json`)).status, 200)
+                assert.ok(fs.existsSync(path.join(v, 'swagger.json')), v)
+            }
+        })
+
+        it('O2 verify 未給(undefined、null): 不驗證, 照常使用', async function() {
+            for (let v of [undefined, null]) {
+                let server = await newServer()
+                await WRestapi({ ...quiet, serverHapi: server, routes: mkRoutes(), proc, verify: v })
+                assert.deepEqual(sb(await inj(server, 'GET', '/api/tab')), { status: 200, body: 'ok' })
+            }
+        })
+
+    })
+
+
+    describe('回覆時限', function() {
+
+        //msOf, 各路由之回覆時限, 去重後之['api <值>', 'doc <值>']
+        let msOf = (server) => [...new Set(server.table().map((v) => `${v.path.startsWith('/swdoc/') ? 'doc' : 'api'} ${v.settings.timeout.server}`))].sort()
+
+        it('O4 replyTimeoutMs: 有效者照用, 無效或未給為 60000; 全部 API 路由皆有, 文件路由不設', async function() {
+            for (let [v, exp] of [[1, 1], ['500', 500], [2147483647, 2147483647], [0, 60000], [-1, 60000], [1.5, 60000], [2147483648, 60000], ['x', 60000], [{}, 60000], [undefined, 60000]]) {
+                let server = await newServer()
+                await WRestapi({ ...quiet, serverHapi: server, routes: mkRoutes(), proc, replyTimeoutMs: v })
+                assert.deepEqual(msOf(server), [`api ${exp}`, 'doc false'], String(v))
+            }
+        })
+
+        it('O4b 外部伺服器設有 routes.timeout.server: 未給或無效者沿用, 有給者以 replyTimeoutMs 為準; 文件路由一律依該伺服器', async function() {
+            for (let [msServer, opt, exp] of [
+                [200, {}, ['api 200', 'doc 200']],
+                [200, { replyTimeoutMs: 0 }, ['api 200', 'doc 200']],
+                [200, { replyTimeoutMs: 2147483648 }, ['api 200', 'doc 200']],
+                [300000, {}, ['api 300000', 'doc 300000']],
+                [200, { replyTimeoutMs: 700 }, ['api 700', 'doc 200']],
+            ]) {
+                let server = await newServer({ routes: { timeout: { server: msServer } } })
+                await WRestapi({ ...quiet, serverHapi: server, routes: mkRoutes(), proc, ...opt })
+                assert.deepEqual(msOf(server), exp, JSON.stringify([msServer, opt]))
+            }
+        })
+
+        it('O4b proc 不呼叫 pm: 到期回 503, 給了 replyTimeoutMs 者於其值之後才回覆', async function() {
+            for (let [opt, msMin] of [[{}, 150], [{ replyTimeoutMs: 0 }, 150], [{ replyTimeoutMs: 700 }, 650]]) {
+                let server = await newServer({ routes: { timeout: { server: 200 } } })
+                await WRestapi({ ...quiet, serverHapi: server, routes: mkRoutes(), proc: () => {}, ...opt })
+                let t0 = Date.now()
+                assert.deepEqual(sb(await inj(server, 'GET', '/api/tab')), fails.unavailable, JSON.stringify(opt))
+                assert.ok(Date.now() - t0 >= msMin, JSON.stringify(opt))
+            }
+        })
+
+    })
+
+
+    describe('選項: 給了而無效即拒絕(訊息為固定詞彙, 不含輸入值), 先於任何副作用', function() {
+
+        it('O1 proc 未給或不是函數(含拼錯鍵名、async generator 函數)', async function() {
+            for (let [note, v] of [['未給', undefined], ['null', null], ['字串', 'SECRET-PROC'], ['數字', 5], ['物件', {}], ['布林', true], ['async generator', async function*() {}]]) {
+                await rejectsBoth((o) => ({ ...o, proc: v }), msgs.proc, note)
+            }
+            await rejectsBoth(({ proc, ...o }) => ({ ...o, procs: proc }), msgs.proc, '拼成 procs')
+        })
+
+        it('O2 verify 給了而不是函數(含 async generator 函數、讀取即拋錯)', async function() {
+            for (let [note, v] of [['字串', 'yes'], ['數字', 1], ['false', false], ['物件', {}], ['async generator', async function*() {}]]) {
+                await rejectsBoth((o) => ({ ...o, verify: v }), msgs.verify, note)
+            }
+            await rejectsBoth((o) => Object.defineProperty({ ...o }, 'verify', {
+                enumerable: true,
+                get() {
+                    throw new Error('SECRET-GETTER')
+                },
+            }), msgs.verify, '讀取即拋錯')
+        })
+
+        it('O3 serverHapi 不是 hapi 伺服器(非物件、缺 route、ext 或 table 函數、函數型物件): 不另起服務', async function() {
+            let f = () => {}
+            for (let v of ['SECRET-SH', 5, true, {}, f, { route: f, ext: f }, { route: f, table: f }, { ext: f, table: f }, { route: 1, ext: f, table: f }, { route: f, ext: 1, table: f }, { route: f, ext: f, table: 1 }, Object.assign(() => {}, { route: f, ext: f, table: f })]) {
                 let s = stubOwn()
-                WRestapi(o)
-                assert.ok(await waitFor(() => s.routed.length === 1))
-                assert.strictEqual(s.calls[0].port, 8080)
-                assert.strictEqual(swOf().host, 'localhost:8080')
-                assert.deepStrictEqual(tableOf(s.routed[0]), ['GET /swdoc/{file*}'])
+                await rejects(() => WRestapi({ ...quiet, serverHapi: v, routes: [], proc }), msgs.serverHapi, String(v))
+                assert.equal(s.calls.length, 0, '不得自行起服務')
+                assert.deepEqual(tmp.files(), [])
                 s.restore()
-                stub = null
             }
         })
 
-        it('opt 非一般物件(陣列、函數、數字、字串、Map、類別實例): 寫入目標 docFolder 為嚴格鍵, 即拒 invalid opt: must be a readable object', function() {
+        it('O3b serverHapi 只有三個同名函數: 由關卡拒絕, 不寫檔', async function() {
+            let s = stubOwn()
+            let f = () => {}
+            await rejects(() => WRestapi({ ...quiet, serverHapi: { route: f, ext: f, table: f }, routes: mkRoutes(), proc }), 'attach: invalid server: must be a hapi server', '同名函數')
+            assert.equal(s.calls.length, 0)
+            assert.deepEqual(tmp.files(), [])
+        })
+
+        it('O8 docFolder 無效: 各段須為資料夾名且不為 . 與 ..', async function() {
+            let bad = [
+                5, true, {}, [], ' ', '', '\t', '/abs', '\\abs', 'C:/abs', 'C:rel', 'C:\\abs', '\\\\srv\\share', '..', '../x', 'a/../b', 'a\\..\\b', './..', 'x\0y',
+                '.', './', './swdoc', 'a/./b', 'swdoc/', 'web//doc', 'web\\doc', 'swdoc.', 'nul', 'web/nul', '../SECRET-ABC-123',
+            ]
+            for (let v of bad) {
+                await rejectsBoth((o) => ({ ...o, docFolder: v }), msgs.docFolder, JSON.stringify(v))
+            }
+        })
+
+        it('opt 未給或為 null: 以 proc 未給拒絕; opt 非一般物件(陣列、函數、數字、字串、Map、類別實例): 以 opt 不可讀拒絕', async function() {
             class Cls {}
-            for (let o of [[], () => {}, 5, 'x', true, new Map(), new Cls()]) {
+            for (let [o, msg] of [[undefined, msgs.proc], [null, msgs.proc], ...[[], () => {}, 5, 'x', true, new Map(), new Cls()].map((v) => [v, msgs.opt])]) {
                 let s = stubOwn()
-                assert.throws(() => WRestapi(o), (e) => e.message === 'invalid opt: must be a readable object', String(o))
-                assert.strictEqual(s.calls.length, 0)
-                assert.ok(!fs.existsSync(path.join('swdoc', 'swagger.json')))
+                await rejects(() => WRestapi(o), msg, String(o))
+                assert.equal(s.calls.length, 0)
+                assert.deepEqual(tmp.files(), [])
                 s.restore()
-                stub = null
             }
         })
 
-        it('routes 元素之 apiName 非有效字串: 同步拋錯(V19 固定詞彙、不回顯值、帶索引), 先於任何副作用', function() {
+        it('檢查之次序: serverHapi、docFolder、verify、proc, 其後才為 routes 之元素', async function() {
+            let bad = { serverHapi: 'x', docFolder: '.', verify: 1, proc: 1, routes: [5] }
+            for (let k of ['serverHapi', 'docFolder', 'verify', 'proc']) {
+                await rejects(() => WRestapi(bad), msgs[k], k)
+                delete bad[k]
+            }
+            await rejects(() => WRestapi({ ...bad, proc }), 'invalid opt.routes[0]: must be an object', 'routes')
+        })
+
+        it('routes 元素之 apiName 非有效字串(帶索引)', async function() {
             let ok = { apiName: 'ok', props: {} }
-            let cases = [
+            for (let [routes, msg] of [
                 [[ok, { props: {} }], 'invalid opt.routes[1].apiName: must be a non-empty string'],
-                [[{ apiName: 123456, props: {} }], 'invalid opt.routes[0].apiName: must be a non-empty string'],
+                [[{ apiName: 987654321, props: {} }], 'invalid opt.routes[0].apiName: must be a non-empty string'],
                 [[ok, ok, { apiName: '', props: {} }], 'invalid opt.routes[2].apiName: must be a non-empty string'],
                 [[{ apiName: null }], 'invalid opt.routes[0].apiName: must be a non-empty string'],
                 [[{ apiName: {} }], 'invalid opt.routes[0].apiName: must be a non-empty string'],
                 [[{ apiName: ['a'] }], 'invalid opt.routes[0].apiName: must be a non-empty string'],
-            ]
-            for (let [routes, msg] of cases) {
-                let sh = capRoute()
-                assert.throws(() => WRestapi({ serverHapi: sh, routes, proc: () => {} }), (e) => e.message === msg, msg)
-                assert.strictEqual(sh.calls.length, 0)
-                assert.ok(!fs.existsSync(path.join('swdoc', 'swagger.json')))
+            ]) {
+                await rejectsBoth((o) => ({ ...o, routes }), msg, msg)
             }
         })
 
-        it('routes 元素非物件(null、數字、字串、陣列): 同步拋錯(V19)', function() {
-            for (let el of [null, undefined, 5, 'x', [], true]) {
-                let sh = capRoute()
-                assert.throws(() => WRestapi({ serverHapi: sh, routes: [{ apiName: 'ok', props: {} }, el], proc: () => {} }), (e) => e.message === 'invalid opt.routes[1]: must be an object', String(el))
-                assert.strictEqual(sh.calls.length, 0)
+        it('routes 元素之 props 或其任一欄位之定義不是物件(帶索引, 不含欄位名)', async function() {
+            let ok = { apiName: 'ok', props: propsTab }
+            for (let [note, props] of [
+                ['欄位為 null', { id: propsTab.id, SECRET: null }],
+                ['欄位為 undefined', { SECRET: undefined }],
+                ['欄位為數字', { SECRET: 5 }],
+                ['欄位為字串', { SECRET: 'x' }],
+                ['欄位為函數', { SECRET: () => {} }],
+                ['欄位為陣列', { SECRET: [] }],
+                ['props 為數字', 5],
+                ['props 為字串', 'SECRET'],
+                ['props 為函數', () => {}],
+                ['props 為陣列', [propsTab.id]],
+            ]) {
+                await rejectsBoth((o) => ({ ...o, routes: [ok, { apiName: 't', props }] }), msgs.props(1), note)
             }
         })
 
-        it('apiName 之訊息不含其值', function() {
-            assert.throws(() => WRestapi({ serverHapi: capRoute(), routes: [{ apiName: 987654321 }] }), (e) => {
-                assert.ok(!e.message.includes('987654321'))
-                return true
-            })
-        })
+        it('routes 元素之存取器拋錯: 不論拋出 Error 或其他值, 皆以同一訊息之 Error 拒絕, 不含所拋之文字', async function() {
 
-        it('apiName 為合法字串之各種(含特殊字元)照常: 路由與 Swagger 皆以原字串', function() {
-            let sh = capRoute()
-            WRestapi({ serverHapi: sh, routes: [{ apiName: 'it\'s {tag}', props: { 'c\\ol': { type: 'string', description: 'it\'s' } } }], proc: () => {} })
-            assert.strictEqual(sh.calls[0][1].path, '/api/it\'s {tag}')
-            assert.deepStrictEqual(Object.keys(swOf().paths), ['/it\'s {tag}', '/it\'s {tag}/c\\ol/{c\\ol}'])
-        })
-
-    })
-
-
-    describe('R5 請求目標不含路徑者回 400(未標[改前即綠]者對改前src轉紅)', function() {
-
-        let child = null
-
-        afterEach(async function() {
-            if (child) {
-                await child.stop()
-                child = null
-            }
-        })
-
-        //start, 起一個獨立行程之伺服器, 回傳其埠
-        let start = async (mode, token = '') => {
-            let port = await findFreePort(18700)
-            child = await startSrvChild(mode, port, token, dir)
-            return port
-        }
-
-        //body400, 回應本體為固定內容, 不含請求之內容
-        let body400 = JSON.stringify({ statusCode: 400, error: 'Bad Request', message: 'Bad Request' })
-
-        for (let [mode, name] of [['own', '自行起服務'], ['serverHapi', '掛到外部 serverHapi']]) {
-
-            for (let token of ['', 'tok']) {
-                it(`${name}(${token ? '有' : '未'}給 token): 任何方法皆回 400 且本體固定, 其後之正常請求照常受理, 不呼叫 proc`, async function() {
-                    let port = await start(mode, token)
-                    let got = []
-                    let exp = []
-                    let n = 0
-                    for (let method of ['GET', 'HEAD', 'POST', 'PUT', 'OPTIONS']) {
-                        for (let target of ['x://h.test', 'x://h.test?a=1']) {
-                            n++
-                            got.push([method, target, await rawReq(port, method, target)])
-                            exp.push([method, target, { status: 400, body: method === 'HEAD' ? '' : body400 }]) //HEAD之回應無本體
-                            got.push(await rawReq(port, 'GET', '/api/tab/id/a1'))
-                            exp.push({ status: 200, body: `proc:${n}` }) //proc之累計次數只隨正常請求增加
-                        }
-                    }
-                    assert.deepStrictEqual(got, exp)
-                })
-            }
-
-            it(`${name}: 自瀏覽器跨來源送出之標頭(Origin、預檢)與帶本體者亦同`, async function() {
-                let port = await start(mode)
-                let origin = ['Origin: http://other.example', 'Access-Control-Request-Method: POST']
-                assert.deepStrictEqual(await rawReq(port, 'GET', 'x://h.test', origin), { status: 400, body: body400 })
-                assert.deepStrictEqual(await rawReq(port, 'OPTIONS', 'x://h.test', origin), { status: 400, body: body400 })
-                assert.deepStrictEqual(await rawReq(port, 'POST', 'x://h.test', ['Content-Type: application/json', 'Content-Length: 7'], '{"a":1}'), { status: 400, body: body400 })
-                assert.deepStrictEqual(await rawReq(port, 'GET', '/api/tab/id/a1'), { status: 200, body: 'proc:1' })
+            //thr, 於o加上讀取即拋出v之鍵k
+            let thr = (o, k, v) => Object.defineProperty(o, k, {
+                enumerable: true,
+                get() {
+                    throw v
+                },
             })
 
-            it(`[改前即綠] ${name}: 含路徑者一律放行, 由 hapi 照常處置(含絕對網址、未命中與無法解析之請求目標)`, async function() {
-                let port = await start(mode)
-                let host = mode === 'own' ? 404 : 200 //GET /host 為外部伺服器自己之路由
-                let got = []
-                for (let [method, target] of [['GET', '/'], ['GET', '/nope'], ['GET', '/host'], ['GET', 'x://h.test/'], ['GET', 'x://h.test/host'], ['GET', 'x://h.test/api/tab'], ['GET', 'http://h.test'], ['DELETE', '/api/tab']]) {
-                    got.push([method, target, (await rawReq(port, method, target)).status])
+            let apiName = 'invalid opt.routes[0].apiName: must be a non-empty string'
+            for (let v of [new Error('SECRET'), 'SECRET', undefined]) {
+                for (let [note, el, msg] of [
+                    ['apiName', thr({ props: {} }, 'apiName', v), apiName],
+                    ['props', thr({ apiName: 't' }, 'props', v), msgs.props(0)],
+                    ['欄位', { apiName: 't', props: thr({}, 'id', v) }, msgs.props(0)],
+                    ['欄位之 type', { apiName: 't', props: { id: thr({ description: 'd' }, 'type', v) } }, msgs.props(0)],
+                    ['欄位之 description', { apiName: 't', props: { id: thr({ type: 'string' }, 'description', v) } }, msgs.props(0)],
+                    ['欄位內更深之鍵', { apiName: 't', props: { id: { ...propsTab.id, items: [thr({}, 'a', v)] } } }, msgs.props(0)],
+                ]) {
+                    await rejectsBoth((o) => ({ ...o, routes: [el] }), msg, `${note} ${typeof v}`)
                 }
-                assert.deepStrictEqual(got, [
-                    ['GET', '/', 404],
-                    ['GET', '/nope', 404],
-                    ['GET', '/host', host],
-                    ['GET', 'x://h.test/', 404],
-                    ['GET', 'x://h.test/host', host],
-                    ['GET', 'x://h.test/api/tab', 200],
-                    ['GET', 'http://h.test', 404], //http之網址無路徑者, 其路徑為 /
-                    ['DELETE', '/api/tab', 404],
-                ])
+            }
+            for (let k of ['type', 'description']) {
+                class Field {}
+                thr(Field.prototype, k, 'SECRET')
+                await rejectsBoth((o) => ({ ...o, routes: [{ apiName: 't', props: { id: new Field() } }] }), msgs.props(0), `原型上之存取器 ${k}`)
+            }
+            let r = Proxy.revocable({}, {})
+            r.revoke()
+            await rejectsBoth((o) => ({ ...o, routes: [r.proxy] }), 'invalid opt.routes[0]: must be an object', '已撤銷之 Proxy')
+        })
 
-                //無法解析之請求目標: 為 hapi 自己之 400(訊息不同於本套件者)
-                assert.deepStrictEqual(await rawReq(port, 'OPTIONS', '*'), { status: 400, body: JSON.stringify({ statusCode: 400, error: 'Bad Request', message: 'Invalid URL' }) })
-            })
+        it('routes 元素之 props 之 toJSON 拋錯或回傳 BigInt: 以同一訊息之 Error 拒絕, 不含所拋之文字', async function() {
+            for (let [note, fun] of [
+                ['拋出 Error', () => {
+                    throw new Error('SECRET')
+                }],
+                ['拋出具 name 與 message 之類別實例', () => {
+                    throw new ErrLike()
+                }],
+                ['回傳 BigInt', () => 1n],
+            ]) {
+                class Props {
+                    id = propsTab.id
+                    toJSON() {
+                        return fun()
+                    }
+                }
+                await rejectsBoth((o) => ({ ...o, routes: [{ apiName: 't', props: new Props() }] }), msgs.props(0), note)
+            }
+        })
 
-        }
+        it('routes 元素之 props 有不可列舉或原型上之 length(逐欄讀取時成為類陣列): 以同一訊息之 Error 拒絕', async function() {
+            for (let [note, props] of [
+                ['不可列舉', Object.defineProperty({ id: propsTab.id }, 'length', { value: 2 })],
+                ['原型上', Object.assign(Object.create({ length: 2 }), { id: propsTab.id })],
+            ]) {
+                await rejectsBoth((o) => ({ ...o, routes: [{ apiName: 't', props }] }), msgs.props(0), note)
+            }
+        })
 
-        it('擴充只註冊一次且先於掛路由; 自行起服務與外部 serverHapi 皆為 onRequest', async function() {
-            let order = []
-            let sh = { ext: (...a) => order.push(['ext', a.length, a[0], typeof a[1]]), route: () => order.push(['route']) }
-            WRestapi({ serverHapi: sh, routes: [], proc: () => {} })
-            assert.deepStrictEqual(order, [['ext', 2, 'onRequest', 'function'], ['route']])
+        it('serverHapi 之存取器拋出不是 Error 之值: 仍以 Error 拒絕; 拋出 Error 者為該錯誤本身', async function() {
+            let msg = 'WRestapi is not started: the thrown value is not an Error'
+            for (let [v, exp] of [['SECRET', msg], [undefined, msg], [new RangeError('own'), 'own']]) {
+                let serverHapi = { route: () => {}, ext: () => {}, table: () => [] }
+                Object.defineProperty(serverHapi, 'settings', {
+                    get() {
+                        throw v
+                    },
+                })
+                await rejects(() => WRestapi({ ...quiet, serverHapi, routes: [], proc }), exp, String(v))
+            }
+        })
 
-            let s = stubOwn()
-            WRestapi({ routes: [], proc: () => {} })
-            assert.ok(await waitFor(() => s.routed.length === 1))
-            assert.deepStrictEqual(s.exted.map((v) => [v.length, v[0], typeof v[1]]), [[2, 'onRequest', 'function']])
+        it('serverHapi 之存取器拋出具字串 name 與 message 之類別實例、已撤銷之 Proxy: 不當成 Error, 以固定訊息之 Error 拒絕, 不含其文字', async function() {
+            let r = Proxy.revocable({}, {})
+            r.revoke()
+            for (let [note, v] of [['類別實例', new ErrLike()], ['已撤銷之 Proxy', r.proxy]]) {
+                let serverHapi = { route: () => {}, ext: () => {}, table: () => [] }
+                Object.defineProperty(serverHapi, 'settings', {
+                    get() {
+                        throw v
+                    },
+                })
+                await rejects(() => WRestapi({ ...quiet, serverHapi, routes: [], proc }), 'WRestapi is not started: the thrown value is not an Error', note)
+            }
+        })
+
+        it('routes 元素非物件(null、數字、字串、陣列)', async function() {
+            for (let el of [null, undefined, 5, 'x', [], true]) {
+                await rejectsBoth((o) => ({ ...o, routes: [{ apiName: 'ok', props: {} }, el] }), 'invalid opt.routes[1]: must be an object', String(el))
+            }
+            await rejectsBoth((o) => ({ ...o, routes: [{ apiName: 'ok', props: {} }, , { apiName: 'c', props: {} }] }), 'invalid opt.routes[1]: must be an object', '陣列之空洞') //eslint-disable-line no-sparse-arrays
+        })
+
+        it('O7 任一種無效輸入: 呼叫本身不拋錯, 由回傳之 Promise 拒絕', async function() {
+            for (let [o, msg] of [[undefined, msgs.proc], [5, msgs.opt], [{ proc: 1 }, msgs.proc], [{ proc, verify: 1 }, msgs.verify], [{ proc, docFolder: '.' }, msgs.docFolder], [{ proc, serverHapi: 1 }, msgs.serverHapi], [{ proc, routes: [1] }, 'invalid opt.routes[0]: must be an object']]) {
+                await rejects(() => WRestapi(o), msg, msg)
+                await rejects(() => new WRestapi(o), msg, `new ${msg}`)
+            }
+        })
+
+        it('欄位定義無法轉為 JSON(循環參照、BigInt): 拒絕, 外部伺服器沒有任何路由、不寫檔', async function() {
+            let props = { id: { type: 'string', description: 'id' } }
+            props.id.self = props
+            for (let [note, v] of [['循環參照', props], ['BigInt', { id: { ...propsTab.id, n: 1n } }]]) {
+                await rejectsBoth((o) => ({ ...o, routes: [{ apiName: 't', props: v }] }), msgs.props(0), note)
+            }
         })
 
     })
 
 
-    describe('P1 以 WRestapi 掛載之 async proc 拒絕(對改前src轉紅)', function() {
+    describe('表名含特殊字元', function() {
+
+        let routes = [{ apiName: 'it\'s {tag}', props: { 'c\\ol': { type: 'string', description: 'it\'s' } } }]
+
+        it('routesToAPI 之路徑與 routesToSwagger 之鍵皆為原字串', function() {
+            assert.deepEqual([...new Set(routesToAPI(routes, 'api', proc).map((v) => v.path))], ['/api/it\'s {tag}', '/api/it\'s {tag}/c\\ol/{c\\ol}'])
+            assert.deepEqual(Object.keys(routesToSwagger('h', 'api', routes).paths), ['/it\'s {tag}', '/it\'s {tag}/c\\ol/{c\\ol}'])
+        })
+
+        it('hapi 不收該路徑: 以其原訊息拒絕, 不寫 swagger.json', async function() {
+            let server = await newServer()
+            await rejects(() => WRestapi({ ...quiet, serverHapi: server, routes, proc }), 'Invalid path: /api/it\'s {tag}', '特殊字元')
+            assert.deepEqual(tmp.files(), [])
+        })
+
+    })
+
+
+    describe('以 WRestapi 掛載之 async proc 拒絕', function() {
 
         it('async proc 拋錯: 請求以 500 結束, 無未處理之拒絕', async function() {
             let un = captureUnhandled()
             try {
                 let server = await newServer()
-                let procAsync = async () => {
-                    throw new Error('async boom')
-                }
-                WRestapi({ serverHapi: server, routes: mkRoutes(), proc: procAsync })
+                await WRestapi({
+                    ...quiet,
+                    serverHapi: server,
+                    routes: mkRoutes(),
+                    proc: async () => {
+                        throw new Error('async boom')
+                    },
+                })
                 let r = await inj(server, 'GET', '/api/tab/id/a1')
-                assert.notStrictEqual(r, 'HANG')
-                assert.strictEqual(r.status, 500)
+                assert.deepEqual(sb(r), fails.handlerError)
                 await wait(50)
             }
             finally {
                 un.stop()
             }
-            assert.deepStrictEqual(un.list, [])
+            assert.deepEqual(un.list, [])
+        })
+
+    })
+
+
+    describe('swagger.json 之驗證宣告', function() {
+
+        it('W3 有 opt.verify 者宣告 Authorization 標頭, 沒有者與改版前相同', async function() {
+            let args = ['localhost:8080', 'api', mkRoutes().reverse(), '']
+            await WRestapi({ ...quiet, serverHapi: await newServer(), routes: mkRoutes(), proc, verify: () => true })
+            let a = swOf()
+            assert.deepEqual(a.securityDefinitions, { Authorization: { type: 'apiKey', name: 'Authorization', in: 'header', description: 'Bearer <token>' } })
+            assert.deepEqual(a.security, [{ Authorization: [] }])
+            assert.deepEqual(a, routesToSwagger(...args, { useAuth: true }))
+            await WRestapi({ ...quiet, serverHapi: await newServer(), routes: mkRoutes(), proc })
+            let b = swOf()
+            assert.equal('securityDefinitions' in b, false)
+            assert.equal('security' in b, false)
+            assert.deepEqual(b, routesToSwagger(...args))
+        })
+
+        it('文件目錄之 swagger.json 不必驗證即可取得', async function() {
+            let server = await newServer()
+            await WRestapi({ ...quiet, serverHapi: server, routes: mkRoutes(), proc, verify: () => false })
+            let r = await call(server, { method: 'GET', url: '/swdoc/swagger.json' })
+            assert.equal(r.status, 200)
+            assert.deepEqual(JSON.parse(r.body), swOf())
         })
 
     })
