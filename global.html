@@ -142,9 +142,10 @@
     <dt class="tag-description">Description:</dt>
     <dd class="tag-description"><ul class="dummy"><li><p>建立http API伺服器</p>
 <p>回傳Promise：啟動完成(掛到opt.serverHapi者為掛完全部路由)才resolve，任何失敗皆reject一個Error，不同步拋錯，故須以await接收。可用new或直接呼叫，兩者相同。
-全部選項皆只讀取一次並於任何副作用之前檢測完畢，不寫回呼叫端之opt(含routes)。
-選項可省略，給了就檢測；非預期之輸入視為未給而改用預設(opt.debug為true時另輸出警告)，唯opt.serverHapi、opt.docFolder、opt.verify、opt.proc與opt.routes之元素為例外，給了而無效即reject。opt.proc為必要選項，未給亦reject。
-掛妥全部路由後才寫swagger.json：掛路由失敗者(如表名重複、路徑含hapi不收之字元、外部伺服器沒有註冊@hapi/inert)不更動原有之檔。
+全部選項(含routes之內容)皆於呼叫當下讀完並於任何副作用之前檢測完畢，不寫回呼叫端之opt；其後改動opt或routes不影響已建立之路由與swagger.json。
+選項可省略，給了就檢測；非預期之輸入視為未給而改用預設(opt.debug為true時另輸出警告)，唯opt.serverHapi、opt.docFolder、opt.verify、opt.proc與opt.routes(含其元素)為例外，給了而無效即reject。opt.proc為必要選項，未給亦reject。
+swagger.json於掛妥全部路由後才寫，自行起服務者另於啟動成功後才寫：掛路由失敗者(如表名重複、路徑含hapi不收之字元、外部伺服器沒有註冊@hapi/inert)與啟動失敗者(如埠被占用)不更動原有之檔。寫檔以同資料夾之暫存檔就位，失敗時原有之檔不變。自行起服務者於啟動後失敗(如寫檔失敗)時，先停掉該服務再reject，同一埠可立即再用。
+swagger.json之位置只由工作目錄與opt.docFolder決定：同一工作目錄起多個服務者須各給不同之opt.docFolder，相同者後寫者取代先寫者。
 全部路由皆由w-serv-gate檢查與回覆失敗：文件路由公開；API路由須通過opt.verify，且於讀取本體之前驗證。失敗之本文為{ err, code }(以genFail給了data者另有data)，不含例外文字；例外為GET路由(含API)之範圍請求不合所回之416，以及proc所給標頭、cookie不合法，或狀態碼為小於100或大於999之整數所回之500，本文為hapi之固定文字{ statusCode, error, message }；狀態碼不是整數者為{ err, code }，code為'handlerError'。請求目標不含路徑者回400，自建與掛到opt.serverHapi者皆同，唯自建者於請求行之主機與Host不同時先回403。
 opt未給或為null者以'invalid opt.proc: must be a function'reject；給了而非一般物件(陣列、函數、數字、字串、類別實例等)者以'invalid opt: must be a readable object'reject。</p></li></ul></dd>
     
@@ -152,7 +153,7 @@ opt未給或為null者以'invalid opt.proc: must be a function'reject；給了�
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WRestapi.mjs.html">WRestapi.mjs</a>, <a href="WRestapi.mjs.html#line211">line 211</a>
+        <a href="WRestapi.mjs.html">WRestapi.mjs</a>, <a href="WRestapi.mjs.html#line181">line 181</a>
     </li></ul></dd>
     
 
@@ -347,7 +348,7 @@ opt未給或為null者以'invalid opt.proc: must be a function'reject；給了�
                 </td>
             
 
-            <td class="description last"><p>輸入API伺服器所在port，為1至65535之整數或其數字字串(去頭尾空白後之十進位寫法，如8080、'8080'、' 8080 '，一律轉為數值後交給hapi與Swagger之host)，無效(非數字、0、負數、大於65535、小數、布林等)視為未給。預設8080</p></td>
+            <td class="description last"><p>輸入API伺服器所在port，為1至65535之整數，或去頭尾空白後可轉為該範圍整數之十進位數字字串(如'8080'、' 8080 '、'8080.0'、'8.083e3')，一律轉為數值後交給hapi與Swagger之host，無效(非數字、0、負數、大於65535、小數、布林等)視為未給。預設8080</p></td>
         </tr>
 
     
@@ -387,7 +388,7 @@ opt未給或為null者以'invalid opt.proc: must be a function'reject；給了�
                 </td>
             
 
-            <td class="description last"><p>輸入swagger伺服器檔案所在資料夾字串，為相對於呼叫當下工作目錄之路徑(可含子層，以'/'分隔，如'web/doc'，須已存在)，swagger.json寫入此處，文件頁亦由此提供(不受opt.serverHapi之routes.files.relativeTo影響)，預設'swdoc'，若檔案被誤刪可解壓縮[swdoc.7z]重置。此資料夾一律公開。各段須為資料夾名且不為'.'與'..'(不可有起首或結尾之'/'、反斜線、磁碟機代號、尾端之點或空白、Windows保留名)，給了而不合者reject&quot;invalid opt.docFolder: must be a relative folder path separated by '/', each part a folder name other than '.' and '..'&quot;；未給(undefined或null)取預設</p></td>
+            <td class="description last"><p>輸入swagger伺服器檔案所在資料夾字串，為相對於呼叫當下工作目錄之路徑(可含子層，以'/'分隔，如'web/doc'，須已存在)，swagger.json寫入此處，文件頁亦由此提供(不受opt.serverHapi之routes.files.relativeTo影響)，預設'swdoc'，若檔案被誤刪可解壓縮[swdoc.7z]重置。此資料夾一律公開。各段須為資料夾名且不為'.'與'..'(不可有起首或結尾之'/'、反斜線、磁碟機代號、尾端之點或半形空白、Windows保留名，亦不可整段皆為空白字元)；名稱含空白、中文、'#'、'%'、'{'、'}'等網址須編碼之字元者可用，路由與印出之網址為編碼後之寫法。給了而不合者reject&quot;invalid opt.docFolder: must be a relative folder path separated by '/', each part a folder name other than '.' and '..'&quot;；未給(undefined或null)取預設</p></td>
         </tr>
 
     
@@ -467,7 +468,7 @@ opt未給或為null者以'invalid opt.proc: must be a function'reject；給了�
                 </td>
             
 
-            <td class="description last"><p>輸入伺服器額外掛載routes陣列，每個元素需為物件，其'apiName'為非空字串(表名)、'props'為欄位物件(各欄之定義須為物件且可轉為JSON；未給或null為沒有欄位)。routes非陣列視為[]；元素、apiName或props不合或讀取即拋錯者reject，如'invalid opt.routes[1].props: must be an object of objects serializable to JSON'(不含輸入值與所拋之文字)。依apiName排序後使用，不改動呼叫端之陣列。預設[]</p></td>
+            <td class="description last"><p>輸入伺服器額外掛載routes陣列，每個元素需為物件，其'apiName'為非空字串(表名)、'props'為欄位物件(各欄之定義須為物件且可轉為JSON；未給、null與空物件皆為沒有欄位，該表仍有整張表之路由並列於swagger.json)。props以其JSON表示為準；欄位名不可為物件內建之名稱(如'constructor'、'toString'、'<strong>proto</strong>')，因hapi取不到其路徑參數之值。未給(undefined或null)為[]；給了而不是陣列者reject&quot;invalid opt.routes: must be an array&quot;；元素、apiName或props不合或讀取即拋錯者reject，如'invalid opt.routes[1].props: must be an object of objects serializable to JSON'(不含輸入值與所拋之文字)。依apiName排序後使用，不改動呼叫端之陣列。預設[]</p></td>
         </tr>
 
     
@@ -543,7 +544,7 @@ opt未給或為null者以'invalid opt.proc: must be a function'reject；給了�
                 </td>
             
 
-            <td class="description last"><p>輸入處理api函數，為必要選項，未給或不是函數(含async generator函數)者reject。傳入單一物件(鍵依序為method,apiName,propName,propValue,payload,req,res,pm,genFail)。契約為處理完畢後成功時呼叫pm.resolve回傳，失敗時呼叫pm.reject回傳；proc可為async函數，其拋錯(拒絕)等同以原錯誤呼叫pm.reject，pm已完成後才拒絕者不改變已送出之回應。拋錯(同步或非同步)與以一般之Error拒絕者回500固定內容；要給請求端看之失敗用genFail(kind, status, msg, { data, cause })建立後拋出或交給pm.reject，如pm.reject(genFail('petNotFound', 404, 'the pet is not found'))，其kind、msg、data會送給請求端，只可放固定文字與可公開之資料，原始錯誤放cause(只進伺服器端紀錄)。proc正常完成而未呼叫pm者不代為結束請求，逾opt.replyTimeoutMs回503；到期不會中止已在執行之proc，故503不表示proc沒有執行或寫入沒有完成。以串流回覆者用pm.resolve(res.response(串流))，不支援以res.abandon、res.close自行接手連線</p></td>
+            <td class="description last"><p>輸入處理api函數，為必要選項，未給或不是函數(含async generator函數)者reject。傳入單一物件(鍵依序為method,apiName,propName,propValue,payload,req,res,pm,genFail)。契約為處理完畢後成功時呼叫pm.resolve回傳，失敗時呼叫pm.reject回傳；proc可為async函數，其拋錯(拒絕)等同以原錯誤呼叫pm.reject，pm已完成後才拒絕者不改變已送出之回應。拋錯(同步或非同步)與以一般之Error拒絕者回500固定內容；要給請求端看之失敗用genFail(kind, status, msg, { data, cause })建立後拋出或交給pm.reject，如pm.reject(genFail('petNotFound', 404, 'the pet is not found'))，其kind、msg、data會送給請求端，只可放固定文字與可公開之資料，原始錯誤放cause(只進伺服器端紀錄)；kind須為英文字母開頭而只含英文字母、數字與底線(至多64字)，不合者回500，data須為一般物件，其他值不送出。proc正常完成而未呼叫pm者不代為結束請求，逾opt.replyTimeoutMs回503；到期不會中止已在執行之proc，故503不表示proc沒有執行或寫入沒有完成。以串流回覆者用pm.resolve(res.response(串流))，不支援以res.abandon、res.close自行接手連線</p></td>
         </tr>
 
     
@@ -583,7 +584,7 @@ opt未給或為null者以'invalid opt.proc: must be a function'reject；給了�
                 </td>
             
 
-            <td class="description last"><p>輸入驗證函數({ token, method, path, req }) =&gt; Boolean或Promise，於讀取本體之前執行，等候後恰為true才通過，其餘(false、其他值、拋錯、拒絕、逾時)一律回401且不執行proc。token為Authorization標頭之Bearer權杖，沒有則為空字串；method為請求之方法，HEAD請求由GET之路由處理，此時為'HEAD'而proc收到'GET'，依方法判斷權限者須一併處理；path為路由樣板(如'/api/pet/id/{id}')；可於req.app放使用者資料供proc取用。未給(undefined或null)時不驗證，任何能連線者皆可使用，並於啟動時提示一次；給了而不是函數者reject。預設null</p></td>
+            <td class="description last"><p>輸入驗證函數({ token, method, path, req }) =&gt; Boolean或Promise，於讀取本體之前執行，等候後恰為true才通過，其餘(false、其他值、拋錯、拒絕、逾時)一律回401且不執行proc。token為Authorization標頭之Bearer權杖，沒有則為空字串，權杖含可見ASCII以外之字元者視為沒有；method為請求之方法，HEAD請求由GET之路由處理，此時為'HEAD'而proc收到'GET'，依方法判斷權限者須一併處理；path為路由樣板(如'/api/pet/id/{id}')；可於req.app放使用者資料供proc取用。未給(undefined或null)時不驗證，任何能連線者皆可使用，並於啟動時提示一次；給了而不是函數者reject。預設null</p></td>
         </tr>
 
     
@@ -669,7 +670,7 @@ opt未給或為null者以'invalid opt.proc: must be a function'reject；給了�
                 </td>
             
 
-            <td class="description last"><p>輸入API路由之回覆時限毫秒整數，1至2147483647，自收到請求起算(含驗證與接收本體)，到期回503。無效視為未給；未給時，opt.serverHapi設有routes.timeout.server者沿用其值，其餘為60000</p></td>
+            <td class="description last"><p>輸入API路由之回覆時限毫秒整數，1至2147483647，自收到請求起算(含驗證與接收本體)，到期回503。無效視為未給；未給時，opt.serverHapi之routes.timeout.server為1至2147483647者沿用其值，其餘為60000</p></td>
         </tr>
 
     
@@ -709,7 +710,7 @@ opt未給或為null者以'invalid opt.proc: must be a function'reject；給了�
                 </td>
             
 
-            <td class="description last"><p>輸入主控台是否輸出例外本身(遮罩後)布林值，預設只輸出一筆摘要(主控台可能展開為多行)而不含訊息與堆疊，恰為true才生效，非布林視為未給，預設false</p></td>
+            <td class="description last"><p>輸入主控台之摘要是否附上例外(遮罩後，於其err)布林值，預設只輸出一筆摘要(主控台可能展開為多行)而不含訊息與堆疊，恰為true才生效，非布林視為未給，預設false</p></td>
         </tr>
 
     
@@ -749,7 +750,7 @@ opt未給或為null者以'invalid opt.proc: must be a function'reject；給了�
                 </td>
             
 
-            <td class="description last"><p>輸入紀錄函數，有給則下列三種皆交給它而不寫主控台：opt.debug之警告(msg, { fn, reason, key })、啟動時之提示(msg, {})、失敗之紀錄(label, safe, detail)，safe為{ kind, reason, status, route }等摘要，detail為遮罩後之例外。非函數視為未給，未給時寫主控台(失敗只寫屬於伺服器端者)，預設null</p></td>
+            <td class="description last"><p>輸入紀錄函數，有給則下列三種皆交給它而不寫主控台：opt.debug之警告(msg, { fn, reason, key })、啟動時之提示(msg, { reasonCode })、失敗之紀錄(label, safe, detail)，safe為{ kind, reason, status, route }等摘要，detail為遮罩後之例外。非函數視為未給，未給時寫主控台(失敗只寫屬於伺服器端者)，預設null</p></td>
         </tr>
 
     
@@ -789,7 +790,7 @@ opt未給或為null者以'invalid opt.proc: must be a function'reject；給了�
                 </td>
             
 
-            <td class="description last"><p>輸入是否對無效或拼錯之鍵輸出警告布林值，恰為true才生效，預設false</p></td>
+            <td class="description last"><p>輸入是否對無效或拼錯之鍵輸出警告布林值，恰為true才生效；每個行程每個鍵只警告一次，多個服務合計，預設false</p></td>
         </tr>
 
     
@@ -822,7 +823,7 @@ opt未給或為null者以'invalid opt.proc: must be a function'reject；給了�
 
         
 <div class="param-desc">
-    <p>回傳Promise，resolve為{ server, gate }：server為hapi伺服器(停止服務用server.stop())；gate.route用以另加路由，每條須寫明gate為'public'或'login'，gate.table取全部路由與其宣告。自行起服務者，啟動後以server.route另加之路由一律回403，須改用gate.route或opt.serverHapi。reject為Error：選項無效、掛路由失敗、寫swagger.json失敗(如opt.docFolder之資料夾不存在，code為'ENOENT'；此時opt.serverHapi已有本服務之全部路由，請先建立該資料夾，再換一個新建之伺服器重試)、埠被占用(code為'EADDRINUSE')等，hapi與檔案系統之原錯誤原樣交出</p>
+    <p>回傳Promise，resolve為{ server, gate }：server為hapi伺服器(停止服務用server.stop())；gate.route用以另加路由，每條須寫明gate為'public'或'login'，一次給多條而中途失敗者，已註冊者仍留在伺服器，gate.table取全部路由與其宣告。自行起服務者，啟動後以server.route另加之路由一律回403，須改用gate.route或opt.serverHapi。reject為Error：選項無效、掛路由失敗、寫swagger.json失敗(如opt.docFolder之資料夾不存在，code為'ENOENT'；此時opt.serverHapi已有本服務之全部路由，請先建立該資料夾，再換一個新建之伺服器重試)、埠被占用(code為'EADDRINUSE')等；hapi之原錯誤原樣交出，寫檔失敗者之訊息為固定文字，原因以code辨別</p>
 </div>
 
 
@@ -867,7 +868,7 @@ opt未給或為null者以'invalid opt.proc: must be a function'reject；給了�
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="routesToAPI.mjs.html">routesToAPI.mjs</a>, <a href="routesToAPI.mjs.html#line83">line 83</a>
+        <a href="routesToAPI.mjs.html">routesToAPI.mjs</a>, <a href="routesToAPI.mjs.html#line90">line 90</a>
     </li></ul></dd>
     
 
@@ -976,7 +977,7 @@ opt未給或為null者以'invalid opt.proc: must be a function'reject；給了�
                 </td>
             
 
-            <td class="description last"><p>輸入需自動產製的routes資料陣列，每個元素需有'apiName'欄位，其值給予表名字串，'props'欄位，其值給予欄位物件，預設[]</p></td>
+            <td class="description last"><p>輸入需自動產製的routes資料陣列，每個元素需為物件，其'apiName'為非空字串(表名)、'props'為欄位物件(同WRestapi之opt.routes)，未給(undefined或null)為[]；給了而不合者以與WRestapi相同之訊息拋錯，如'invalid opt.routes[0].apiName: must be a non-empty string'。於本函數回傳前即讀完，其後改動不影響已產生之路由。預設[]</p></td>
         </tr>
 
     
@@ -1056,7 +1057,7 @@ opt未給或為null者以'invalid opt.proc: must be a function'reject；給了�
                 </td>
             
 
-            <td class="description last"><p>輸入各api處理函數，傳入單一物件，其鍵依序為method(API method),apiName(表名),propName(指定欄位名稱),propValue(指定欄位值),payload(post時數據),req(hapi的req),res(hapi的res),pm(回傳用Promise),genFail(建立可對外之失敗，見opt.genFail)。契約為處理完畢後成功時呼叫pm.resolve回傳，失敗時呼叫pm.reject回傳；proc可為async函數(或回傳thenable)，其拒絕(async函數拋錯)等同以原錯誤呼叫pm.reject；拋錯(同步或非同步)與以一般之Error拒絕者回500固定內容，要給請求端看之失敗用genFail；若pm已完成後proc才拒絕，不改變已送出之回應，原因經遮罩後印到stderr一行；proc之Promise正常完成而未呼叫pm者不代為結束請求(使用端可稍後才呼叫pm)，逾opt.replyTimeoutMs回503。預設()=&gt;{}</p></td>
+            <td class="description last"><p>輸入各api處理函數，傳入單一物件，其鍵依序為method(API method),apiName(表名),propName(指定欄位名稱),propValue(指定欄位值),payload(post時數據),req(hapi的req),res(hapi的res),pm(回傳用Promise),genFail(建立可對外之失敗，見opt.genFail)。契約為處理完畢後成功時呼叫pm.resolve回傳，失敗時呼叫pm.reject回傳；proc可為async函數(或回傳thenable)，其拒絕(async函數拋錯)等同以原錯誤呼叫pm.reject；拋錯(同步或非同步)與以一般之Error拒絕者回500固定內容，要給請求端看之失敗用genFail；若已呼叫過pm.resolve或pm.reject後proc才拒絕，不改變所給之結果，原因經遮罩後印到stderr一行；proc之Promise正常完成而未呼叫pm者不代為結束請求(使用端可稍後才呼叫pm)，逾opt.replyTimeoutMs回503。未給(undefined或null)取預設；給了而不是函數(含async generator函數)者拋錯'invalid proc: must be a function'。預設()=&gt;{}</p></td>
         </tr>
 
     
@@ -1351,13 +1352,13 @@ opt未給或為null者以'invalid opt.proc: must be a function'reject；給了�
     <dt class="tag-description">Description:</dt>
     <dd class="tag-description"><ul class="dummy"><li><p>由Routes陣列資料轉Swagger的設定物件</p>
 <p>直接組出物件，表名、欄位名稱、欄位說明、host、apiParent、token含單引號、反斜線、換行或形如{tag}之字樣時皆原樣輸出，不會拋錯亦不會被取代。
-表名非字串或props無法以JSON表示(如未給)之表不產生Swagger路徑；欄位之說明或型別非字串之欄位不產生該欄之Swagger路徑。</p></li></ul></dd>
+沒有欄位(props未給、為null或為空物件)之表仍列出，其結構描述之properties為{}；欄位之說明或型別非字串者，僅該欄不產生Swagger路徑。</p></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="routesToSwagger.mjs.html">routesToSwagger.mjs</a>, <a href="routesToSwagger.mjs.html#line193">line 193</a>
+        <a href="routesToSwagger.mjs.html">routesToSwagger.mjs</a>, <a href="routesToSwagger.mjs.html#line188">line 188</a>
     </li></ul></dd>
     
 
@@ -1546,7 +1547,7 @@ opt未給或為null者以'invalid opt.proc: must be a function'reject；給了�
                 </td>
             
 
-            <td class="description last"><p>輸入Routes陣列，每個物件需有表名字串'apiName'、欄位物件'props'(各欄位物件之'type'與'description'為字串)，預設[]</p></td>
+            <td class="description last"><p>輸入Routes陣列，每個元素需為物件，其'apiName'為非空字串(表名)、'props'為欄位物件(各欄位物件之'type'與'description'為字串，餘同WRestapi之opt.routes)，未給(undefined或null)為[]；給了而不合者以與WRestapi相同之訊息拋錯，如'invalid opt.routes: must be an array'。預設[]</p></td>
         </tr>
 
     
@@ -1844,7 +1845,7 @@ opt未給或為null者以'invalid opt.proc: must be a function'reject；給了�
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Mon Dec 28 2026 07:47:44 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Tue Dec 29 2026 06:00:01 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>
