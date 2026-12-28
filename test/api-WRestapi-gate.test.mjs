@@ -152,6 +152,7 @@ describe('WRestapi: 驗證與失敗之回覆', function() {
         ]) {
             it(`G2 verify 之結果為 ${name}: 401, 不執行 proc, 主控台 ${reason === null ? 0 : 1} 筆且不含所拋之文字`, async function() {
                 let errCode = reason === 'verify is not finished in time' ? ',"errCode":"TIMEOUT"' : '' //逾時者之摘要另有errCode
+                let reasonCode = { 'verify threw': 'verifyThrew', 'verify is not finished in time': 'verifyTimeout', 'verify returned a value other than true or false': 'verifyBadValue' }[reason]
                 let un = captureUnhandled()
                 let con = captureAll()
                 try {
@@ -168,7 +169,7 @@ describe('WRestapi: 驗證與失敗之回覆', function() {
                 }
                 assert.equal(n.proc, 0)
                 assert.deepEqual(un.list, [])
-                assert.deepEqual(con.error.map((v) => v.replace(/,"errType":"\w+"/, '')), reason === null ? [] : [`[w-restapi] request failed {"kind":"unauthorized","reason":"${reason}","status":401,"route":"GET /api/tab"${errCode}}`])
+                assert.deepEqual(con.error.map((v) => v.replace(/,"errType":"\w+"/, '')), reason === null ? [] : [`[w-restapi] request failed {"kind":"unauthorized","reason":"${reason}","reasonCode":"${reasonCode}","status":401,"route":"GET /api/tab"${errCode}}`])
             })
         }
 
@@ -189,6 +190,26 @@ describe('WRestapi: 驗證與失敗之回覆', function() {
             let r = await call(server, { method: 'POST', url: '/api/tab/id/a1', payload: { a: 1 }, headers })
             assert.deepEqual(got, { keys: ['token', 'method', 'path', 'req'], token: 'tok', method: 'POST', path: '/api/tab/id/{id}', payload: undefined, params: { id: 'a1' } })
             assert.deepEqual(sb(r), { status: 200, body: '{"user":"u1","payload":{"a":1}}' })
+        })
+
+        it('G3 Bearer 權杖含可見 ASCII 以外之字元: 視為沒有權杖, verify 收到空字串', async function() {
+            let server = await newServer()
+            let got = []
+            await WRestapi({
+                ...quiet,
+                serverHapi: server,
+                routes,
+                proc,
+                verify: ({ token }) => {
+                    got.push(token)
+                    return token !== ''
+                },
+            })
+            for (let [tk, exp, status] of [['a-._~+/=!"#{}', 'a-._~+/=!"#{}', 200], ['權杖', '', 401], ['tok\u00e9', '', 401], ['to k', '', 401]]) {
+                assert.equal((await call(server, { method: 'GET', url: '/api/tab', headers: { authorization: `Bearer ${tk}` } })).status, status, tk)
+                assert.deepEqual(got.splice(0), [exp], tk)
+            }
+            assert.equal(n.proc, 1)
         })
 
         it('G3 HEAD 請求由 GET 之路由處理: verify 收到 HEAD 而 proc 收到 GET', async function() {
@@ -236,7 +257,7 @@ describe('WRestapi: 驗證與失敗之回覆', function() {
                             cw.restore()
                             ce.restore()
                         }
-                        assert.deepEqual(got, hasLog ? exp.map((t) => [t, {}]) : [], `${Boolean(v)} ${hasLog}`)
+                        assert.deepEqual(got, hasLog ? exp.map((t) => [t, { reasonCode: t === hints.external ? 'externalOnly' : 'noVerification' }]) : [], `${Boolean(v)} ${hasLog}`)
                         assert.deepEqual(cw.lines, hasLog ? [] : exp, `${Boolean(v)} ${hasLog}`)
                         assert.deepEqual(ce.lines, [])
                     }
@@ -375,6 +396,15 @@ describe('WRestapi: 驗證與失敗之回覆', function() {
             assert.deepEqual(await rawReq(port, 'GET', '/late1', [auth]), fails.undeclared)
             assert.deepEqual(await rawReq(port, 'GET', '/late2'), fails.unauthorized)
             assert.deepEqual(await rawReq(port, 'GET', '/late2', [auth]), { status: 200, body: 'late2' })
+        })
+
+        it('G8 以 gate.route 一次給多條而其中一條不合: 以 hapi 之原訊息拋錯, 在它之前者已註冊並照常提供', async function() {
+            let { server, r } = await startOwn({ ...quiet, routes, proc, verify })
+            let mkR = (path) => ({ method: 'GET', path, gate: 'public', handler: () => path })
+            assert.throws(() => r.gate.route([mkR('/extra1'), mkR('/bad path'), mkR('/extra2')]), { message: 'Invalid path: /bad path' })
+            let { port } = server.info
+            assert.deepEqual(await rawReq(port, 'GET', '/extra1'), { status: 200, body: '/extra1' })
+            assert.deepEqual(await rawReq(port, 'GET', '/extra2'), fails.notFound)
         })
 
         it('T3 verify 於回覆時限之後才通過: 503, 其後不執行 proc', async function() {
@@ -689,8 +719,8 @@ describe('WRestapi: 驗證與失敗之回覆', function() {
             assert.ok(ext.lines[0].includes('SECRET'))
         })
 
-        it('logDetail 為 true 者主控台輸出例外本身, 未給者只有摘要', async function() {
-            for (let [logDetail, exp] of [[true, '[w-restapi] request failed Error: detail text'], [undefined, '[w-restapi] request failed {"kind":"handlerError","reason":"thrown","status":500,"route":"GET /api/tab","errType":"Error"}']]) {
+        it('logDetail 為 true 者主控台輸出摘要與例外, 未給者只有摘要', async function() {
+            for (let [logDetail, exp] of [[true, '[w-restapi] request failed {"kind":"handlerError","reason":"thrown","reasonCode":"thrown","status":500,"route":"GET /api/tab","err":"Error: detail text"}'], [undefined, '[w-restapi] request failed {"kind":"handlerError","reason":"thrown","reasonCode":"thrown","status":500,"route":"GET /api/tab","errType":"Error"}']]) {
                 let server = await newServer()
                 let con = captureAll()
                 try {

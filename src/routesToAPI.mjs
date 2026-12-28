@@ -1,10 +1,12 @@
 import each from 'lodash-es/each.js'
 import genPm from 'wsemi/src/genPm.mjs'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
+import isCallbackFun from 'wsemi/src/isCallbackFun.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
 import isstr from 'wsemi/src/isstr.mjs'
 import maskDiagErr from 'wsemi/src/maskDiagErr.mjs'
 import maskDiagText from 'wsemi/src/maskDiagText.mjs'
+import readRoutes from './util/readRoutes.mjs'
 
 
 //diagText, proc於pm已完成後才拒絕時印到stderr之一行文字: 原因先經maskDiagErr、再經maskDiagText遮罩憑證並單行化(maskDiagErr與maskDiagText皆永不拋錯, 其對存取器與Proxy一律fail-closed, 故本函數不另包try/catch)
@@ -26,17 +28,22 @@ function diagText(err) {
 
 //callProc, 呼叫使用端之proc(全部路由共用)
 //  proc同步拋錯: 維持現況, 直接拋出(由關卡回覆500)
-//  proc回傳Promise或thenable而拒絕: 以原錯誤pm.reject(pm已完成者無作用); pm已完成後才拒絕者不改變已送出之回應, 原因印到stderr一行(不成為未處理之拒絕)
+//  proc回傳Promise或thenable而拒絕: 以原錯誤pm.reject(已呼叫過pm.resolve或pm.reject者無作用); 已呼叫過後才拒絕者不改變所給之結果, 原因印到stderr一行(不成為未處理之拒絕)
 //  proc之Promise正常完成而未動pm: 不代為結束(契約為呼叫pm.resolve或pm.reject, 使用端可能稍後才呼叫), 由路由之回覆時限收尾
 function callProc(proc, arg) {
     let pm = arg.pm
 
-    //done, pm是否已完成(於呼叫proc前先掛上, 其後proc之同步或非同步完成皆會於本回呼先行標記)
+    //done, proc是否已呼叫過pm.resolve或pm.reject: 於呼叫當下記下, 不等pm完成(以then得知者晚一步, 且以尚未完成之thenable去resolve者一直不會完成)
     let done = false
-    let mark = () => {
-        done = true
+    for (let k of ['resolve', 'reject']) {
+        let fun = pm[k]
+        pm[k] = (v) => {
+            done = true
+            fun(v)
+        }
     }
-    pm.then(mark, mark)
+
+    pm.catch(() => {}) //呼叫pm.reject後又同步拋錯者, pm不會交給hapi, 不使其成為未處理之拒絕
 
     //proc, 同步拋錯直接往外拋
     let r = proc(arg)
@@ -70,9 +77,9 @@ function callProc(proc, arg) {
  * 每筆定義含w-serv-gate所需之宣告gate: 'login'(須通過驗證者才能使用)與回覆時限，故須以gate.route註冊；直接交給hapi之server.route會拋錯，不會成為沒有檢查之路由。
  * 路由依序為各表之GET全部、GET欄位、POST全部、POST欄位、PUT全部、PUT欄位、DELETE欄位；因安全因素不提供DELETE全部。
  *
- * @param {Array} [routes=[]] 輸入需自動產製的routes資料陣列，每個元素需有'apiName'欄位，其值給予表名字串，'props'欄位，其值給予欄位物件，預設[]
+ * @param {Array} [routes=[]] 輸入需自動產製的routes資料陣列，每個元素需為物件，其'apiName'為非空字串(表名)、'props'為欄位物件(同WRestapi之opt.routes)，未給(undefined或null)為[]；給了而不合者以與WRestapi相同之訊息拋錯，如'invalid opt.routes[0].apiName: must be a non-empty string'。於本函數回傳前即讀完，其後改動不影響已產生之路由。預設[]
  * @param {String} [apiParent='api'] 輸入api上層路徑字串，路徑為`/<apiParent>/<apiName>`，空字串時路徑為`/<apiName>`，未給或非字串時取'api'，預設'api'
- * @param {Function} [proc=() => {}] 輸入各api處理函數，傳入單一物件，其鍵依序為method(API method),apiName(表名),propName(指定欄位名稱),propValue(指定欄位值),payload(post時數據),req(hapi的req),res(hapi的res),pm(回傳用Promise),genFail(建立可對外之失敗，見opt.genFail)。契約為處理完畢後成功時呼叫pm.resolve回傳，失敗時呼叫pm.reject回傳；proc可為async函數(或回傳thenable)，其拒絕(async函數拋錯)等同以原錯誤呼叫pm.reject；拋錯(同步或非同步)與以一般之Error拒絕者回500固定內容，要給請求端看之失敗用genFail；若pm已完成後proc才拒絕，不改變已送出之回應，原因經遮罩後印到stderr一行；proc之Promise正常完成而未呼叫pm者不代為結束請求(使用端可稍後才呼叫pm)，逾opt.replyTimeoutMs回503。預設()=>{}
+ * @param {Function} [proc=() => {}] 輸入各api處理函數，傳入單一物件，其鍵依序為method(API method),apiName(表名),propName(指定欄位名稱),propValue(指定欄位值),payload(post時數據),req(hapi的req),res(hapi的res),pm(回傳用Promise),genFail(建立可對外之失敗，見opt.genFail)。契約為處理完畢後成功時呼叫pm.resolve回傳，失敗時呼叫pm.reject回傳；proc可為async函數(或回傳thenable)，其拒絕(async函數拋錯)等同以原錯誤呼叫pm.reject；拋錯(同步或非同步)與以一般之Error拒絕者回500固定內容，要給請求端看之失敗用genFail；若已呼叫過pm.resolve或pm.reject後proc才拒絕，不改變所給之結果，原因經遮罩後印到stderr一行；proc之Promise正常完成而未呼叫pm者不代為結束請求(使用端可稍後才呼叫pm)，逾opt.replyTimeoutMs回503。未給(undefined或null)取預設；給了而不是函數(含async generator函數)者拋錯'invalid proc: must be a function'。預設()=>{}
  * @param {Object} [opt={}] 輸入設定物件，預設{}
  * @param {Function} [opt.genFail=null] 輸入建立可對外失敗之函數，為w-serv-gate之gate.genFail，原樣傳給proc，非函數視為未給，未給時傳給proc者為null，預設null
  * @param {Integer} [opt.replyTimeoutMs=60000] 輸入各路由之回覆時限毫秒整數，1至2147483647，可為數字字串，自收到請求起算，無效視為未給，預設60000
@@ -82,7 +89,18 @@ function callProc(proc, arg) {
  */
 function routesToAPI(routes = [], apiParent = 'api', proc = () => {}, opt = {}) {
     let KEYS = ['genFail', 'replyTimeoutMs']
-    let rd = getOptReader('w-restapi routesToAPI', opt, { known: KEYS })
+    let rd = getOptReader('w-restapi routesToAPI', opt, { keys: KEYS, known: KEYS })
+
+    //tabs, routes之自有副本
+    let tabs = readRoutes(getOptReader('w-restapi routesToAPI', { routes }))
+
+    //proc
+    if (proc === undefined || proc === null) {
+        proc = () => {}
+    }
+    if (!isCallbackFun(proc)) {
+        throw new Error('invalid proc: must be a function')
+    }
 
     //genFail
     let genFail = rd('genFail', null, isfun, 'a function', 'null')
@@ -121,9 +139,9 @@ function routesToAPI(routes = [], apiParent = 'api', proc = () => {}, opt = {}) 
         }
     }
 
-    //each routes
+    //each tabs
     let apis = []
-    each(routes, (v) => {
+    each(tabs, (v) => {
         for (let method of ['GET', 'POST', 'PUT', 'DELETE']) {
 
             //因安全因素不使用DELETE all

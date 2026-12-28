@@ -10,7 +10,7 @@
 - **改前版之測試以複本跑**:把改前之 `src/` 與新測試複製到暫存夾,以該夾為工作目錄跑;Node 之解析會往上走到套件之 `node_modules`,不必連結。所有 API 測試於 `test/_tmp/<名>/` 內建 `swdoc/` 並 `chdir` 進去,避免改前版或變異版把 `swagger.json` 寫到版控內之 `swdoc/`。
 - **測試用之 `serverHapi` 須先註冊 `@hapi/inert`**,否則文件靜態檔路由丟 `Unknown handler: directory`。
 - **驗「自行起服務」之選項時,用真正之伺服器而只把 `start` 換成 `initialize`**(晚於 1.0.104 起;先前以替身物件取代 `Hapi.server` 之作法已不適用:關卡需要 `table` 與啟動事件,替身會被 `gate.attach` 拒絕):`@hapi/hapi` 之 CJS 預設匯出為共用物件,可暫時改寫其 `server` 方法;`test/tools/helper.mjs` 於匯入時先抓住真函數,`stubHapiServer` 回傳真伺服器而不監聽,`captureHapiServer` 則真的監聽,但把 `host` 補為 `127.0.0.1`、`port` 換成 0,再由 `server.info.port` 取實際之埠。
-- **`pm` 是否已完成之偵測**:對 `pm` 掛 `.then(mark, mark)` 之旗標;`pm` 若以尚未落定之 thenable resolve,旗標要到其落定才變,此窗口內之 `proc` 拒絕不會被視為「`pm` 已完成」。
+- **`pm` 是否已完成之偵測**:對 `pm` 掛 `.then(mark, mark)` 之旗標;`pm` 若以尚未落定之 thenable resolve,旗標要到其落定才變,此窗口內之 `proc` 拒絕不會被視為「`pm` 已完成」。(晚於 1.0.107 起改為包住 `pm.resolve` 與 `pm.reject`,見〈外審發現之修正〉。)
 - **hapi 對 `pm.reject` 之非 Error 原因**(`undefined`、物件)會在 stderr 印 `Cannot throw non-error object` 與 `Debug: internal, implementation, error`,為 hapi 自身之除錯輸出,非本套件之錯。
 - **`quiet-run` 之 `--reporter json` 時**會警告「離開碼 0 但未見測試摘要行」,此為預期(摘要在 JSON 檔內),改讀 JSON 之 `stats`。
 - **探測舊版 `WRestapi` 時必須先 `chdir` 到暫存夾**:預設 `docFolder` 為 `swdoc`,在套件根跑探測腳本會把版控內之 `swdoc/swagger.json` 覆寫(`routes` 為空時 `paths` 為 `{}`),須以 `git show HEAD:<檔>` 之位元組還原並以 `git hash-object` 回驗。測試輔助與所有 API 測試因此一律於 `test/_tmp/<名>/` 內建 `swdoc/` 並切入。
@@ -39,3 +39,17 @@
 - **hapi 之除錯輸出預設開啟**:沒有給 `debug` 之伺服器,關卡之後才發生之例外(如 cookie 名稱不合法)會連同訊息與堆疊印到主控台,不經關卡之紀錄。自建之伺服器給 `debug: false`;驗「主控台沒有多餘輸出」時以 `captureAll` 擷取,並以沒有關閉之外部伺服器為對照,證明該輸出確會發生。
 - **文件寫「一律」之前,先列出 hapi 於關卡之後才產生之回覆**:範圍請求不合之 416,與標頭、cookie 不合法或狀態碼小於 100、大於 999 之 500 都在送出階段才決定,只看處理函數與關卡之程式看不到;以真正之請求逐一量過再寫。同一類輸入亦須分開量:狀態碼不是整數者在 `proc` 內當下即拋錯,回覆之形狀不同。
 - **以整行比對關卡之日誌摘要之測試,會隨 wsemi 升版而轉紅**:摘要之欄位(如逾時之 `errCode`)由所安裝之 wsemi 決定。升版後先看其規則帳本之破壞性變更,再同步期望值,不改為寬鬆比對。
+
+## 外審發現之修正(2026-12-29)
+
+- **同一份輸入由兩個函數各讀一次,就會有兩種結果**:`props` 原由 `routesToSwagger` 以 JSON 讀、由 `routesToAPI` 逐鍵讀,且後者在 `await` 之後才讀,呼叫端於等候期間改動 `routes`,或 `props` 有 `toJSON` 時,路由與 `swagger.json` 即不一致。入口先轉為自有之副本,其後只用副本;「先照下游之讀法讀過一次」之作法只擋得住拋錯,擋不住兩次讀到不同內容。
+- **由 `then` 得知 Promise 已完成,永遠晚一步**:要知道使用端是否已呼叫 `pm.resolve`,包住該函數於呼叫當下記下。改掉原本之 `pm.then(mark, mark)` 時要留意它另有一個作用:使 `pm` 之拒絕有人處理。呼叫 `pm.reject` 後又同步拋錯者,`pm` 不會交給 hapi,少了它即成為未處理之拒絕,故另掛空之 `catch`。
+- **hapi 以一般物件收集路徑參數**:參數名在 `Object.prototype` 上者(共 12 個,如 `constructor`、`__proto__`),`req.params` 與 `req.paramsArray` 取得之值皆不是路徑上之值;`prototype`、`name`、`length`、`0` 正常。只測 `__proto__` 一個會以為是特例,以 `Object.getOwnPropertyNames(Object.prototype)` 逐一實測才看出整類。
+- **hapi 之路由路徑只收部分字元,以外者須寫成編碼後之形式**:空白、中文、`#` 等以原字串註冊為 `Invalid path`,編碼後(大寫十六進位)即可註冊,請求之網址不論大小寫皆能對到;含 `{名稱}` 之資料夾名不會報錯而是被當成路徑參數,任意網址皆得到該資料夾之檔。
+- **hapi 收下超過計時器上限之時限**:`timeout.server` 為 2147483648 以上者註冊成功,而 Node 把該計時器改為 1 毫秒,請求立即得 503。沿用他處之時限前先看是否在 1 至 2147483647。
+- **換用 wsemi `fsWriteTextAtomic` 時,給 `createParent: false`**:預設會自動建立不存在之資料夾,使原本以 `ENOENT` 拒絕之設定錯誤變成靜默寫到新資料夾;它不拋錯,須檢查所回之 `error`。
+- **驗「啟動後才失敗」時,連線要在寫檔之前就建立**:寫檔與 `console.log` 緊接在啟動之後同步執行,外部來不及連入;於 `onPostStart` 內送出一個不會完成之請求,才看得出停掉服務時是否等它。
+- **驗「同一埠可立即再用」時容許被他人搶先**:失敗後以原埠再起,得 `EADDRINUSE` 者可能是其他行程剛好取得該埠,換新埠再試(至多五次);產品沒有釋放者五次皆失敗,仍驗得出。
+- **驗「停妥後才拒絕」要在停止流程內加一段等待**:拿掉 `await server.stop(…)` 之 `await` 時,只看失敗後 `listening` 為 `false`、同一埠可再用之案仍為綠(hapi 很快就關閉監聽);於 `onPostStop` 掛一個等 50 毫秒之處理,斷言拒絕時它已完成,才驗得出。
+- **Node 對負數計時值之警告每個行程只印一次**:在某一案內收集 `warning` 事件來斷言「沒有此警告」,前面之案已觸發過者即收不到,該斷言恆綠。
+- **以修前版跑新測試,`afterEach` 之守門失敗會中止同組其餘之案**:要取得完整之「會紅」清單,先核對案數,再以 `--grep "<該案>" --invert` 補跑。

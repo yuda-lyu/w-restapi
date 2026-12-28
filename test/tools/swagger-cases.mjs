@@ -67,16 +67,12 @@ let cases = [
         }]],
     },
     { name: 'dupApiName', args: ['localhost:8080', 'api', [{ apiName: 't', props: propsStore }, { apiName: 't', props: propsPet }]] },
-    { name: 'routesAsObject', args: ['localhost:8080', 'api', { x: { apiName: 'store', props: propsStore }, y: { apiName: 'pet', props: propsPet } }] },
     {
         name: 'incompleteDropped',
         args: ['localhost:8080', 'api', [
-            { apiName: 'noProps' },
             { apiName: 'noDesc', props: { id: { type: 'string' } } },
             { apiName: 'noType', props: { id: { description: 'x' } } },
             { apiName: 'mixed', props: { ok: { type: 'string', description: 'ok' }, noDesc: { type: 'string' } } },
-            { apiName: 5, props: propsStore },
-            { props: propsStore },
         ]],
     },
 ]

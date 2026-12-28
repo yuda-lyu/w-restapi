@@ -181,15 +181,14 @@ function captureHapiServer({ keepPort = false, keepHost = false } = {}) {
 }
 
 
-//captureConsole, 暫存console[k](k為'log'、'warn'或'error')輸出之行(不印出): 物件以JSON呈現, Error呈現名稱與訊息; 回傳{ lines, restore }
+//captureConsole, 暫存console[k](k為'log'、'warn'或'error')輸出之行(不印出): 物件以JSON呈現, Error(含物件內者)呈現名稱與訊息; 回傳{ lines, restore }
 function captureConsole(k) {
     let lines = []
     let orig = console[k]
+    let errText = (x) => x instanceof Error ? `${x.name}: ${x.message}` : x
     let toText = (x) => {
-        if (typeof x === 'string') {
-            return x
-        }
-        return x instanceof Error ? `${x.name}: ${x.message}` : String(JSON.stringify(x))
+        x = errText(x)
+        return typeof x === 'string' ? x : String(JSON.stringify(x, (key, v) => errText(v)))
     }
     console[k] = (...a) => {
         lines.push(a.map(toText).join(' '))
@@ -264,14 +263,14 @@ function mkServers(WRestapi) {
         return server
     }
 
-    //startOwn, 自行起服務(臨時埠); 回傳{ server, r }, r為WRestapi之resolve值. 啟動時之兩行網址不印出
+    //startOwn, 自行起服務(臨時埠); 回傳{ server, r, lines }, r為WRestapi之resolve值, lines為啟動時之兩行網址(不印出)
     let startOwn = async (opt) => {
         let cap = captureHapiServer()
         let cl = captureConsole('log')
         try {
             let r = await WRestapi(opt)
             await waitFor(() => cap.servers.length === 1 && cap.servers[0].info.started > 0)
-            return { server: cap.servers[0], r }
+            return { server: cap.servers[0], r, lines: cl.lines }
         }
         finally {
             opened.push(...cap.servers)

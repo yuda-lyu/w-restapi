@@ -14,7 +14,7 @@ let props1 = {
 }
 
 
-describe('routesToSwagger: 現行正確行為(對改前src即綠)', function() {
+describe('routesToSwagger: 現行正確行為', function() {
 
     describe('對拍: 不含特殊字元之輸入, 輸出與改前版本逐鍵逐值且鍵序相同', function() {
 
@@ -79,6 +79,22 @@ describe('routesToSwagger: 現行正確行為(對改前src即綠)', function() {
             ])
         })
 
+        it('opt 之各鍵只讀一次, debug 最後', function() {
+            let order = []
+            let opt = {}
+            for (let [k, v] of [['debug', false], ['useAuth', true]]) {
+                Object.defineProperty(opt, k, {
+                    enumerable: true,
+                    get() {
+                        order.push(k)
+                        return v
+                    },
+                })
+            }
+            assert.ok('securityDefinitions' in routesToSwagger('h', 'api', [], '', opt))
+            assert.deepStrictEqual(order, ['useAuth', 'debug'])
+        })
+
     })
 
     describe('Swagger 2.0 之語意(以規格翻譯, 非現狀指紋)', function() {
@@ -138,18 +154,33 @@ describe('routesToSwagger: 現行正確行為(對改前src即綠)', function() {
 
     })
 
-    describe('不完整輸入(現況: 該表或該欄之Swagger路徑不產生, 不拋錯)', function() {
+    describe('不完整輸入', function() {
 
-        it('表無 props: 該表不產生Swagger路徑', function() {
-            assert.deepStrictEqual(Object.keys(routesToSwagger('h', 'api', [{ apiName: 't' }]).paths), [])
+        it('routes 未給(undefined、null): 沒有任何路徑', function() {
+            for (let v of [undefined, null]) {
+                assert.deepStrictEqual(routesToSwagger('h', 'api', v).paths, {})
+            }
+        })
+
+        it('表沒有欄位(props 未給、為 null 或為空物件): 結果相同, 該表照列而結構描述之 properties 為 {}', function() {
+            for (let el of [{ apiName: 't' }, { apiName: 't', props: null }, { apiName: 't', props: {} }]) {
+                let { paths } = routesToSwagger('h', 'api', [el])
+                assert.deepStrictEqual(Object.keys(paths), ['/t'])
+                for (let m of ['post', 'put']) {
+                    assert.deepStrictEqual(paths['/t'][m].parameters[1].schema, { type: 'string', properties: {} })
+                }
+            }
         })
 
         it('欄位缺 description 或 type: 僅該欄之路徑不產生, 表層路徑照常', function() {
             assert.deepStrictEqual(Object.keys(routesToSwagger('h', 'api', [{ apiName: 't', props: { a: { type: 'string' }, b: { description: 'x' }, c: { type: 'string', description: 'x' } } }]).paths), ['/t', '/t/c/{c}'])
         })
 
-        it('apiName 非字串: 該表不產生Swagger路徑', function() {
-            assert.deepStrictEqual(Object.keys(routesToSwagger('h', 'api', [{ apiName: 5, props: props1 }, { props: props1 }]).paths), [])
+        it('routes 不是陣列, 或元素之 apiName 不是非空字串: 拋錯', function() {
+            assert.throws(() => routesToSwagger('h', 'api', { x: { apiName: 't', props: props1 } }), { message: 'invalid opt.routes: must be an array' })
+            for (let apiName of [5, '', undefined]) {
+                assert.throws(() => routesToSwagger('h', 'api', [{ apiName: 't' }, { apiName, props: props1 }]), { message: 'invalid opt.routes[1].apiName: must be a non-empty string' })
+            }
         })
 
     })

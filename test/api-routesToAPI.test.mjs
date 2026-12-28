@@ -133,6 +133,55 @@ describe('routesToAPI: 路由清單與 proc 之呼叫', function() {
         ])
     })
 
+    it('opt 之各鍵只讀一次, 依 genFail、replyTimeoutMs 之次序, debug 最後', function() {
+        let order = []
+        let opt = {}
+        for (let [k, v] of [['debug', false], ['replyTimeoutMs', 1234], ['genFail', () => {}]]) {
+            Object.defineProperty(opt, k, {
+                enumerable: true,
+                get() {
+                    order.push(k)
+                    return v
+                },
+            })
+        }
+        assert.strictEqual(routesToAPI(routes, 'api', () => {}, opt)[0].options.timeout.server, 1234)
+        assert.deepStrictEqual(order, ['genFail', 'replyTimeoutMs', 'debug'])
+    })
+
+    it('routes 未給(undefined、null): 回傳空陣列; 給了而不是陣列或元素不合: 拋錯', function() {
+        for (let v of [undefined, null]) {
+            assert.deepStrictEqual(routesToAPI(v, 'api', () => {}), [])
+        }
+        assert.throws(() => routesToAPI('SECRET', 'api', () => {}), { message: 'invalid opt.routes: must be an array' })
+        assert.throws(() => routesToAPI([...routes, { props: {} }], 'api', () => {}), { message: 'invalid opt.routes[1].apiName: must be a non-empty string' })
+    })
+
+    it('proc 給了而不是函數(含 async generator 函數): 拋錯; 未給(undefined、null)取預設, 請求於時限到期回 503', async function() {
+        for (let v of ['SECRET', 5, false, {}, async function*() {}]) {
+            assert.throws(() => routesToAPI(routes, 'api', v), { name: 'Error', message: 'invalid proc: must be a function' })
+        }
+        for (let v of [undefined, null]) {
+            let server = await mk(v, {}, { replyTimeoutMs: 100 })
+            assert.deepStrictEqual(sb(await inj(server, 'GET', '/api/tab')), fails.unavailable, String(v))
+        }
+    })
+
+    it('routes 於呼叫當下讀完: 其後改動不影響路徑與 proc 所收之表名', async function() {
+        let rs = [{ apiName: 'tab', props: { id: { type: 'string', description: 'id' } } }]
+        let got = []
+        let server = Hapi.server({ host: '127.0.0.1', port: 0 })
+        let gate = createServGate({ verify: () => true, allowedOrigins: null, tag: 'w-restapi', funLog: () => {} })
+        gate.attach(server, { external: true })
+        let apis = routesToAPI(rs, 'api', ({ pm, apiName }) => pm.resolve(got.push(apiName)))
+        rs[0].apiName = 'other'
+        rs[0].props.extra = {}
+        gate.route(apis)
+        assert.strictEqual(server.table().length, 7)
+        assert.strictEqual((await inj(server, 'GET', '/api/tab/id/a1')).status, 200)
+        assert.deepStrictEqual(got, ['tab'])
+    })
+
     for (let h of hits) {
         it(`${h.name}: proc 收到之物件鍵序與值, pm 完成即為回應`, async function() {
             let got = null
@@ -283,14 +332,14 @@ describe('routesToAPI: 失敗由關卡回覆', function() {
                     ce.restore()
                 }
                 let exp = [fails.handlerError, 'application/json; charset=utf-8']
-                assert.deepStrictEqual(got[0], [...exp, [`[w-restapi] request failed {"kind":"handlerError","reason":"thrown","status":500,"route":"${routeOf(h)}","errType":"${errType}"}`]], h.name)
+                assert.deepStrictEqual(got[0], [...exp, [`[w-restapi] request failed {"kind":"handlerError","reason":"thrown","reasonCode":"thrown","status":500,"route":"${routeOf(h)}","errType":"${errType}"}`]], h.name)
                 assert.deepStrictEqual(got[1].slice(0, 2), exp, h.name)
                 assert.strictEqual(got[1][2].length, 1, h.name)
                 assert.ok(got[1][2][0].includes(msg), h.name)
                 assert.deepStrictEqual(got[2], [...exp, []], h.name)
                 assert.strictEqual(recs.length, 1, h.name)
                 assert.strictEqual(recs[0].label, '[w-restapi] request failed')
-                assert.deepStrictEqual(recs[0].safe, { kind: 'handlerError', reason: 'thrown', status: 500, route: routeOf(h), errType })
+                assert.deepStrictEqual(recs[0].safe, { kind: 'handlerError', reason: 'thrown', reasonCode: 'thrown', status: 500, route: routeOf(h), errType })
                 assert.strictEqual(recs[0].detail.message, msg)
                 recs.length = 0
             }
@@ -324,11 +373,25 @@ describe('routesToAPI: 失敗由關卡回覆', function() {
                         ce.restore()
                     }
                     assert.deepStrictEqual(sb(r), exp, h.name)
-                    assert.deepStrictEqual(ce.lines, nLine === 0 ? [] : [`[w-restapi] request failed {"kind":"${args[0]}","reason":"genFail","status":${args[1]},"route":"${routeOf(h)}","errType":"Error"}`], h.name)
+                    assert.deepStrictEqual(ce.lines, nLine === 0 ? [] : [`[w-restapi] request failed {"kind":"${args[0]}","reason":"genFail","reasonCode":"genFail","status":${args[1]},"route":"${routeOf(h)}","errType":"Error"}`], h.name)
                 }
             }
         })
     }
+
+    it('F3 genFail 之 kind 含英文字母、數字、底線以外之字元, 或不以字母開頭: 500 固定內容; data 不是一般物件者不送出', async function() {
+        for (let [args, exp] of [
+            [['pet-not-found', 404, 'the pet is not found'], fails.handlerError],
+            [['pet.notFound', 404, 'the pet is not found'], fails.handlerError],
+            [['1pet', 404, 'the pet is not found'], fails.handlerError],
+            [['pet_not_found2', 404, 'the pet is not found'], { status: 404, body: '{"err":"the pet is not found","code":"pet_not_found2"}' }],
+            [['locked', 423, 'the pet is locked', { data: ['a1'] }], { status: 423, body: '{"err":"the pet is locked","code":"locked"}' }],
+            [['locked', 423, 'the pet is locked', { data: 'a1' }], { status: 423, body: '{"err":"the pet is locked","code":"locked"}' }],
+        ]) {
+            let server = await mk(({ pm, genFail }) => pm.reject(genFail(...args)))
+            assert.deepStrictEqual(sb(await inj(server, 'GET', '/api/tab')), exp, JSON.stringify(args))
+        }
+    })
 
     it('F4 proc 以 Boom 回報: 4xx 保留狀態碼而本文為該狀態碼之標準文字, 503 不變, 其餘 5xx 為 500; 皆不含原訊息', async function() {
         let conflict = { status: 409, body: '{"err":"conflict","code":"clientError"}' }
@@ -475,7 +538,7 @@ describe('routesToAPI: 回覆時限', function() {
         let server = await mk(() => {}, { funLog }, { replyTimeoutMs: 100 })
         for (let h of hits) {
             assert.deepStrictEqual(sb(await inj(server, h.method, h.url, h.payload)), fails.unavailable, h.name)
-            assert.deepStrictEqual(recs.splice(0).map((v) => v.safe), [{ kind: 'unavailable', reason: 'timeout.server reached', status: 503, route: routeOf(h), errType: 'Error' }], h.name)
+            assert.deepStrictEqual(recs.splice(0).map((v) => v.safe), [{ kind: 'unavailable', reason: 'timeout.server reached', reasonCode: 'serverTimeout', status: 503, route: routeOf(h), errType: 'Error' }], h.name)
         }
     })
 
@@ -618,6 +681,78 @@ describe('routesToAPI: proc 為 async 而拒絕', function() {
         assert.ok(!ce.lines[0].includes('secretpw99'), ce.lines[0])
         assert.ok(!ce.lines[0].includes('abcdefghijklmnop1234567890'), ce.lines[0])
         assert.ok(!ce.lines[0].includes('\n'), '只有一行')
+    })
+
+    it('已呼叫 pm.resolve 後, 處理 proc 回傳之 Promise 時同步拋錯(constructor 存取器拋錯): 回應不變, stderr 一行', async function() {
+        let ce = captureConsole('error')
+        let r
+        try {
+            let server = await mk(({ pm }) => {
+                pm.resolve('sent')
+                let p = Promise.resolve(1)
+                Object.defineProperty(p, 'constructor', {
+                    get() {
+                        throw new Error('constructor getter')
+                    },
+                })
+                return p
+            })
+            r = await inj(server, 'GET', '/api/tab')
+            await wait(50)
+        }
+        finally {
+            ce.restore()
+        }
+        assert.deepStrictEqual(sb(r), { status: 200, body: 'sent' })
+        assert.deepStrictEqual(ce.lines, ['[w-restapi] proc rejected after pm was settled: Error: constructor getter'])
+    })
+
+    for (let [name, settle, exp, reasons] of [
+        ['pm.resolve(一直未完成之 thenable)', (pm) => pm.resolve({ then() {} }), fails.unavailable, ['timeout.server reached']],
+        ['pm.resolve(稍後才完成之 Promise)', (pm) => pm.resolve(wait(100).then(() => 'later')), { status: 200, body: 'later' }, []],
+        ['pm.reject', (pm) => pm.reject(new Error('first')), fails.handlerError, ['thrown']],
+    ]) {
+        it(`已呼叫 ${name} 後 proc 才拒絕: 該原因不改變回應, stderr 恰一行`, async function() {
+            let un = captureUnhandled()
+            let ce = captureConsole('error')
+            let { recs, funLog } = mkRecs()
+            let r
+            try {
+                let server = await mk(async ({ pm }) => {
+                    settle(pm)
+                    await wait(10)
+                    throw new Error('second')
+                }, { funLog }, { replyTimeoutMs: 1000 })
+                r = await inj(server, 'GET', '/api/tab')
+                await wait(50)
+            }
+            finally {
+                ce.restore()
+                un.stop()
+            }
+            assert.deepStrictEqual(sb(r), exp)
+            assert.deepStrictEqual(ce.lines, ['[w-restapi] proc rejected after pm was settled: Error: second'])
+            assert.deepStrictEqual(recs.map((v) => v.safe.reason), reasons)
+            assert.deepStrictEqual(un.list, [])
+        })
+    }
+
+    it('已呼叫 pm.reject 後 proc 又同步拋錯: 以所拋之錯回覆, 沒有未處理之拒絕', async function() {
+        let un = captureUnhandled()
+        let r
+        try {
+            let server = await mk(({ pm }) => {
+                pm.reject(boomLike(418, 'first'))
+                throw boomLike(409, 'second')
+            })
+            r = await inj(server, 'GET', '/api/tab')
+            await wait(50)
+        }
+        finally {
+            un.stop()
+        }
+        assert.strictEqual(r.status, 409)
+        assert.deepStrictEqual(un.list, [])
     })
 
     it('pm 已拒絕後 proc 才拒絕: 以先到之原因為準(第二個原因不改變回應)', async function() {

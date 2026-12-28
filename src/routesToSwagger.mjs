@@ -2,6 +2,7 @@ import map from 'lodash-es/map.js'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
 import isbol from 'wsemi/src/isbol.mjs'
 import isstr from 'wsemi/src/isstr.mjs'
+import readRoutes from './util/readRoutes.mjs'
 
 
 //以下各函數直接組出Swagger 2.0之物件(不經字串樣板與JSON5.parse), 使表名、欄名、說明、token、host等含單引號、反斜線、換行或樣板佔位字樣時皆原樣輸出
@@ -96,8 +97,7 @@ function itemsPost(tag, token, pj) {
 
 
 //genPathsOfRoute, 單一表產生之路徑項目[[路徑, 物件], ...]
-//  表名非字串或props無法以JSON表示(如undefined)者, 該表不產生路徑(同改前版本)
-//  欄位之名稱、說明或型別非字串者, 僅該欄不產生路徑(同改前版本); 欄位值為null或undefined時拋TypeError(同改前版本)
+//  欄位之說明或型別非字串者, 僅該欄不產生路徑
 function genPathsOfRoute(tag, props, token, useAuth) {
 
     //cols
@@ -107,11 +107,6 @@ function genPathsOfRoute(tag, props, token, useAuth) {
 
     //pj
     let pj = JSON.stringify(props)
-
-    //check
-    if (!isstr(tag) || pj === undefined) {
-        return []
-    }
 
     //items
     let es = []
@@ -123,7 +118,7 @@ function genPathsOfRoute(tag, props, token, useAuth) {
 
     //item by col
     for (let { col, colDescription, colType } of cols) {
-        if (!isstr(col) || !isstr(colDescription) || !isstr(colType)) {
+        if (!isstr(colDescription) || !isstr(colType)) {
             continue
         }
         es.push([`/${tag}/${col}/{${col}}`, {
@@ -178,11 +173,11 @@ function genSWJson(host, basePath, routes, token, useAuth) {
  * 由Routes陣列資料轉Swagger的設定物件
  *
  * 直接組出物件，表名、欄位名稱、欄位說明、host、apiParent、token含單引號、反斜線、換行或形如{tag}之字樣時皆原樣輸出，不會拋錯亦不會被取代。
- * 表名非字串或props無法以JSON表示(如未給)之表不產生Swagger路徑；欄位之說明或型別非字串之欄位不產生該欄之Swagger路徑。
+ * 沒有欄位(props未給、為null或為空物件)之表仍列出，其結構描述之properties為{}；欄位之說明或型別非字串者，僅該欄不產生Swagger路徑。
  *
  * @param {String} [host='localhost:8080'] 輸入伺服器所在host字串，非字串視為未給，預設'localhost:8080'
  * @param {String} [apiParent='api'] 輸入api上層路徑字串，非字串視為未給，預設'api'
- * @param {Array} [routes=[]] 輸入Routes陣列，每個物件需有表名字串'apiName'、欄位物件'props'(各欄位物件之'type'與'description'為字串)，預設[]
+ * @param {Array} [routes=[]] 輸入Routes陣列，每個元素需為物件，其'apiName'為非空字串(表名)、'props'為欄位物件(各欄位物件之'type'與'description'為字串，餘同WRestapi之opt.routes)，未給(undefined或null)為[]；給了而不合者以與WRestapi相同之訊息拋錯，如'invalid opt.routes: must be an array'。預設[]
  * @param {String} [token=''] 輸入各方法token查詢參數之預設值字串，會原文出現於輸出，故不可放真正之憑證，非字串視為未給，預設''
  * @param {Object} [opt={}] 輸入設定物件，預設{}
  * @param {Boolean} [opt.useAuth=false] 輸入是否宣告以Authorization標頭驗證布林值，恰為true才生效：最上層加入securityDefinitions與security，且各操作皆不帶security。Swagger 2.0沒有Bearer型別，故於文件頁之Authorize欄須輸入'Bearer <權杖>'。預設false
@@ -200,8 +195,9 @@ function routesToSwagger(host = 'localhost:8080', apiParent = 'api', routes = []
     if (!isstr(token)) {
         token = ''
     }
-    let useAuth = getOptReader('w-restapi routesToSwagger', opt, { known: ['useAuth'] })('useAuth', false, isbol, 'a boolean', 'false')
-    return genSWJson(host, apiParent, routes, token, useAuth)
+    let KEYS = ['useAuth']
+    let useAuth = getOptReader('w-restapi routesToSwagger', opt, { keys: KEYS, known: KEYS })('useAuth', false, isbol, 'a boolean', 'false')
+    return genSWJson(host, apiParent, readRoutes(getOptReader('w-restapi routesToSwagger', { routes })), token, useAuth)
 }
 
 

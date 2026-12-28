@@ -194,14 +194,14 @@ let verify = async ({ token, method, path, req }) => {
 ```
 
 - **恰為 `true` 才通過**:回傳值等候後不是 `true`(含 `1`、`'true'` 等),或拋錯、拒絕、逾時,一律回 401。時限為 `opt.checkTimeoutMs`,預設 10000 毫秒;同步函數執行中無法中斷,時限對其無效。
-- **傳入值**:`token` 為 `Bearer` 之權杖,沒有則為空字串;`path` 為路由樣板,如 `/api/pet/id/{id}`;`method` 為請求之方法。`HEAD` 請求由 `GET` 之路由處理,`verify` 收到 `'HEAD'` 而 `proc` 收到 `'GET'`,依方法判斷權限者須一併處理。
+- **傳入值**:`token` 為 `Bearer` 之權杖,沒有則為空字串;權杖只收可見之 ASCII 字元(不含空白),含其他字元(如中文)者視為沒有權杖;`path` 為路由樣板,如 `/api/pet/id/{id}`;`method` 為請求之方法。`HEAD` 請求由 `GET` 之路由處理,`verify` 收到 `'HEAD'` 而 `proc` 收到 `'GET'`,依方法判斷權限者須一併處理。
 - **未通過者不收本體即斷線**:本體較大時,請求端可能只看到連線中斷而收不到 401,遇此情形先檢查權杖。
 - **未給 `opt.verify` 時不驗證**:值為 `undefined` 或 `null` 亦為未給,任何能連線者皆可使用,啟動時提示一次。權杖或名單取自環境變數時,先檢查有值再呼叫 `WRestapi`,並固定給 `verify`;給了而不是函數者 reject。
 - **文件目錄一律公開**:`docFolder` 內之檔案不經 `verify`,`swagger.json` 含表名、欄位名與說明。
 - **`opt.token` 不是驗證用之權杖**:它只是 Swagger 頁面 `token` 查詢參數之預設值,會原文寫入公開之 `swagger.json`,不可放真正之憑證。
 - **Swagger 頁面**:有 `opt.verify` 時,`swagger.json` 會宣告 `Authorization` 標頭。於頁面按 Authorize,輸入 `Bearer <權杖>`(含 `Bearer` 與空白)後再試打。
 - **監聽範圍與來源**:自行起服務者監聽全部網路介面,並允許任何來源(CORS)。只供本機使用或要限制來源者,自行以 `Hapi.server({ host: 'localhost', … })` 建立伺服器,再以 `opt.serverHapi` 傳入。
-- **另加路由**:以回傳之 `gate.route` 註冊,每條須寫明 `gate: 'public'` 或 `gate: 'login'`。自行起服務者,啟動後以 `server.route` 另加之路由一律回 403。
+- **另加路由**:以回傳之 `gate.route` 註冊,每條須寫明 `gate: 'public'` 或 `gate: 'login'`。自行起服務者,啟動後以 `server.route` 另加之路由一律回 403。一次給多條而其中一條失敗(如路徑含 hapi 不收之字元)時拋錯,在它之前者已註冊並留在伺服器,改正後整批重試會因路徑重複而再次失敗;服務執行中追加路由者,一次給一條,或先確認全部路徑可用。
 
 ## 失敗回覆
 失敗之本文為 JSON 之 `{ err, code }`。前端以狀態碼判斷成敗,以 `code` 分支,以 `err` 顯示。
@@ -242,8 +242,9 @@ let proc = async ({ propValue, pm, genFail }) => {
 ```
 
 - `kind`、`msg`、`data` 會送給請求端,只放固定文字與可公開之資料;原始錯誤放 `cause`,只進伺服器端之紀錄。
+- `kind` 須以英文字母開頭,只含英文字母、數字與底線,至多 64 字(如 `petNotFound`、`pet_not_found`);不合者(如 `pet-not-found`)回 500,`code` 為 `handlerError`。`data` 只收一般物件,給陣列、字串等者不送出。
 - **紀錄**:伺服器端之問題(5xx、`verify` 拋錯或逾時等)各於主控台印一筆摘要(主控台可能展開為多行),不含例外之訊息與堆疊。程式錯誤之訊息與堆疊不會自動印出,要看者給 `opt.logDetail: true`,或給 `opt.funLog` 自行記錄。掛到外部伺服器者,hapi 自己之除錯輸出依該伺服器之 `debug` 設定:預設時,cookie 名稱不合法等由 hapi 產生之例外,其訊息與堆疊仍會印到主控台,不要者於建立該伺服器時給 `debug: false`。
-- **`opt.funLog`** 有給時,下列三種皆交給它而不寫主控台:失敗 `(label, safe, detail)`,`safe` 為 `{ kind, reason, status, route }` 等摘要,`detail` 為例外(遮罩後);啟動時之提示 `(msg, {})`;`opt.debug` 之警告 `(msg, { fn, reason, key })`。
+- **`opt.funLog`** 有給時,下列三種皆交給它而不寫主控台:失敗 `(label, safe, detail)`,`safe` 為 `{ kind, reason, reasonCode, status, route }` 等摘要(`reasonCode` 為固定代碼,供程式分辨原因),`detail` 為例外(遮罩後);啟動時之提示 `(msg, { reasonCode })`;`opt.debug` 之警告 `(msg, { fn, reason, key })`。
 - **回覆時限**:`opt.replyTimeoutMs` 自收到請求起算,含驗證與接收本體,預設 60000 毫秒。到期不會中止已在執行之 `proc`,故 503 不表示 `proc` 沒有執行,重試前自行確認。
 
 ## 掛到既有之 hapi 伺服器
@@ -251,7 +252,7 @@ let proc = async ({ propValue, pm, genFail }) => {
 
 - **只管本套件之路由**:未知路徑、預檢、CORS 與其他路由,皆為該伺服器原本之行為。啟動時有一則提示說明此事。
 - **`auth.default` 仍套用**於本套件之全部路由(含文件頁),次序為 `opt.verify` → 該驗證 → `proc`,兩者皆須通過;文件頁只受 `auth.default` 限制。該驗證也讀 `Authorization` 標頭者(如 Basic),`verify` 之 `token` 為空字串(只取 `Bearer`),由 `req.headers.authorization` 自行取值。沒有通過之 401 一律為 `www-authenticate: Bearer`。
-- **`routes.timeout.server`**:未給 `opt.replyTimeoutMs` 時沿用該伺服器之值,給了則以 `opt.replyTimeoutMs` 為準;文件頁一律依該伺服器之值。
+- **`routes.timeout.server`**:未給 `opt.replyTimeoutMs` 時沿用該伺服器之值,給了則以 `opt.replyTimeoutMs` 為準。該伺服器之值須為 1 至 2147483647,超過者不沿用,API 路由用 60000。文件頁一律依該伺服器之值。
 - **對該伺服器既有設定之影響**:
   1. 掛入之後才註冊之 `onPreResponse`,於本套件之路由失敗時不執行;關卡自行拒絕之 401、403 除外,其 `req.response.isBoom` 為 `false`。
   2. `request` 事件之 `error` 頻道不再發出;`response` 事件內 `req.response.source` 為字串。
@@ -264,25 +265,47 @@ let proc = async ({ propValue, pm, genFail }) => {
 `WRestapi`、`routesToAPI`、`routesToSwagger` 之行為如下(`dist/` 隨發布更新,本節描述 `src/`):
 
 - **回傳 Promise**(晚於 1.0.104 之版本起):啟動完成才 resolve `{ server, gate }`,任何失敗皆 reject 一個 `Error`,不同步拋錯;以 `await WRestapi(opt)` 接收。停止服務用 `server.stop()`。
-- **不寫回 `opt`**:只讀取 `opt` 之自有屬性,每個鍵只讀一次,不把預設值或排序後之 `routes` 寫回呼叫端之物件(凍結之 `opt` 與 `routes` 亦可使用);需要 `port`、`apiParent` 之預設值者自行取用。
+- **不寫回 `opt`,於呼叫當下讀完**:其後改動 `opt` 或 `routes`(含各表之 `props`)不影響已建立之路由與 `swagger.json`。只讀取 `opt` 之自有屬性,每個鍵只讀一次,不把預設值或排序後之 `routes` 寫回呼叫端之物件(凍結之 `opt` 與 `routes` 亦可使用);需要 `port`、`apiParent` 之預設值者自行取用。
 - **`proc`**(晚於 1.0.104 之版本起):必要選項,未給或不是函數者 reject `invalid opt.proc: must be a function`。
-- **`port`**:為 1 至 65535 之整數,或其十進位數字字串(去頭尾空白,如 `'8080'`、`' 8080 '`),一律轉為數值後交給 hapi 與 Swagger 之 `host`;其餘(非數字、`0`、負數、大於 65535、小數、布林)視為未給,用預設 `8080`。
-- **`docFolder`**:未給(`undefined` 或 `null`)取預設 `'swdoc'`,為相對於工作目錄、以 `/` 分隔之路徑,每段須為資料夾名,如 `'swdoc'`、`'web/doc'`;**給了而不合即 reject** `invalid opt.docFolder: must be a relative folder path separated by '/', each part a folder name other than '.' and '..'`,先於任何副作用(不起服務、不寫檔)。不合者含非字串、空字串、絕對路徑、反斜線、`.` 與 `..` 段、起首或結尾之 `/`、任一段以點或空白結尾、任一段為 Windows 保留名(如 `aux`、`con.d`;在其他作業系統亦同)。工作目錄以呼叫當下者為準,寫 `swagger.json` 與提供文件頁為同一資料夾,不受外部伺服器之 `routes.files.relativeTo` 影響。
-- **`swagger.json`**(晚於 1.0.104 之版本起):掛妥全部路由後才寫出,掛路由失敗者不更動原有之檔。資料夾不存在而寫檔失敗時(`code` 為 `ENOENT`),`opt.serverHapi` 已有本套件之路由,請先建立該資料夾,再換一個新建之伺服器重試。
-- **`routes`**:非陣列視為 `[]`;元素不合者 reject,先於任何掛路由與寫檔。讀取即拋錯者亦為不合,訊息不含輸入值與所拋之文字:
+- **`port`**:為 1 至 65535 之整數,或去頭尾空白後可轉為該範圍整數之十進位數字字串(如 `'8080'`、`' 8080 '`、`'8080.0'`、`'8.083e3'`),一律轉為數值後交給 hapi 與 Swagger 之 `host`;其餘(非數字、`0`、負數、大於 65535、小數、布林)視為未給,用預設 `8080`。
+- **`docFolder`**:未給(`undefined` 或 `null`)取預設 `'swdoc'`,為相對於工作目錄、以 `/` 分隔之路徑,每段須為資料夾名,如 `'swdoc'`、`'web/doc'`;**給了而不合即 reject** `invalid opt.docFolder: must be a relative folder path separated by '/', each part a folder name other than '.' and '..'`,先於任何副作用(不起服務、不寫檔)。不合者含非字串、空字串、絕對路徑、反斜線、`.` 與 `..` 段、起首或結尾之 `/`、任一段以點或半形空白結尾、任一段全為空白字元(含全形空白)、任一段含控制字元或 `< > : " | ? *`、任一段為 Windows 保留名(如 `aux`、`con.d`;在其他作業系統亦同)。名稱含空白、中文、`#`、`%`、`{`、`}` 等網址須編碼之字元者可用:檔案在原名之資料夾,網址為編碼後之寫法,如 `'my docs'` 之文件頁為 `/my%20docs/index.html`,啟動時印出者即為此形式。工作目錄以呼叫當下者為準,寫 `swagger.json` 與提供文件頁為同一資料夾,不受外部伺服器之 `routes.files.relativeTo` 影響。
+- **`swagger.json`**:掛妥全部路由後才寫出,自行起服務者另於啟動成功後才寫,故掛路由失敗或啟動失敗(如埠被占用)者不更動原有之檔。寫檔時先寫同資料夾之暫存檔再改名就位,失敗時原有之檔不變。
+  - **寫檔失敗**(如資料夾不存在,`code` 為 `ENOENT`):自行起服務者先停掉該服務再 reject,同一埠可立即再用;掛到 `opt.serverHapi` 者,該伺服器已有本套件之路由,請先排除原因,再換一個新建之伺服器重試。`swagger.json` 須為一般檔案:為連結、資料夾、唯讀(Windows),或正被其他程式開啟(Windows)者皆會失敗。
+  - **同一工作目錄起多個服務者,須各給不同之 `docFolder`**:寫檔位置只由工作目錄與 `docFolder` 決定,相同者後寫者取代先寫者,各服務之文件頁皆顯示最後一個服務之內容。
+- **`routes`**:未給(`undefined` 或 `null`)為 `[]`;給了而不是陣列者 reject `invalid opt.routes: must be an array`,元素不合者亦 reject,先於任何掛路由與寫檔。讀取即拋錯者亦為不合,訊息不含輸入值與所拋之文字。`routesToAPI`、`routesToSwagger` 對同一份 `routes` 以相同之訊息同步拋錯:
   - 元素須為物件:`invalid opt.routes[<索引>]: must be an object`。
   - `apiName` 須為非空字串:`invalid opt.routes[<索引>].apiName: must be a non-empty string`。
-  - `props` 為欄位物件,其各欄之定義須為物件且可轉為 JSON;未給或 `null` 為沒有欄位:`invalid opt.routes[<索引>].props: must be an object of objects serializable to JSON`。
+  - `props` 為欄位物件,其各欄之定義須為物件且可轉為 JSON:`invalid opt.routes[<索引>].props: must be an object of objects serializable to JSON`。以其 JSON 表示為準(有 `toJSON` 者依其結果),API 路由之欄位與 `swagger.json` 所列者相同。
+  - `props` 未給、為 `null` 或為 `{}` 者皆為沒有欄位,結果相同:該表仍有整張表之路由,並列於 `swagger.json`。
+  - 欄位名不可為物件內建之名稱(`constructor`、`toString`、`valueOf`、`hasOwnProperty`、`__proto__` 等 `Object.prototype` 上之名稱),以上列 `props` 之訊息 reject:hapi 取不到這些名稱之路徑參數值。
+  - 欄位沒有給字串之 `description` 或 `type` 者,API 路由照掛,僅該欄不列於 `swagger.json` 之路徑。
 - **`serverHapi`**:給了而不是 hapi 伺服器者 reject `invalid opt.serverHapi: must be a hapi server`,不另起一個伺服器;`undefined` 與 `null` 為未給。
 - **`verify`**(晚於 1.0.104 之版本起):給了而不是函數者 reject `invalid opt.verify: must be a function`,不會當成沒有驗證。
-- **`checkTimeoutMs`、`replyTimeoutMs`、`logDetail`、`funLog`、`apiParent`、`token`**:型別或範圍不符者視為未給;給 `opt.debug: true` 時,對無效值與拼錯之鍵輸出警告。
+- **`checkTimeoutMs`、`replyTimeoutMs`、`logDetail`、`funLog`、`apiParent`、`token`**:型別或範圍不符者視為未給;給 `opt.debug: true` 時,對無效值與拼錯之鍵輸出警告,寫明實際採用之值。同一鍵之警告每個行程只輸出一次,多個服務合計:先起之服務已警告過者,後起者不再警告。
 - **`opt` 本身**:`undefined` 或 `null` 者,因沒有 `proc` 而 reject `invalid opt.proc: must be a function`;為陣列、函數等非一般物件者 reject `invalid opt: must be a readable object`。
 - **請求目標不含路徑者回 400**:自行起服務與掛到 `serverHapi` 者皆同,本體為 `{"err":"bad request","code":"badRequest"}`,不呼叫 `proc`,由關卡處理,不影響 `serverHapi` 之其他路由。自行起服務者,請求行之主機與 `Host` 不同時先回 403(`code` 為 `badHost`)。
-- **`proc` 之契約**:處理完畢後呼叫 `pm.resolve` 或 `pm.reject`。`proc` 可為 async 函數,其拒絕(拋錯)等同以原錯誤呼叫 `pm.reject`;`pm` 已完成後才拒絕者不改變已送出之回應,原因經遮罩後印到 stderr 一行。`proc` 正常完成而未呼叫 `pm` 者不代為結束請求,逾 `opt.replyTimeoutMs` 回 503。
-- **`routesToAPI(routes, apiParent, proc, { genFail, replyTimeoutMs })`**(晚於 1.0.104 之版本起):每筆定義含 `gate: 'login'`,須以 [w-serv-gate](https://github.com/yuda-lyu/w-serv-gate) 之 `gate.route` 註冊,直接交給 hapi 之 `server.route` 會拋錯。`apiParent` 未給或非字串取 `'api'`,空字串時路徑為 `/<表名>`。
+- **`proc` 之契約**:處理完畢後呼叫 `pm.resolve` 或 `pm.reject`。`proc` 可為 async 函數,其拒絕(拋錯)等同以原錯誤呼叫 `pm.reject`;已呼叫過 `pm.resolve` 或 `pm.reject` 後才拒絕者不改變所給之結果,原因經遮罩後印到 stderr 一行。`proc` 正常完成而未呼叫 `pm` 者不代為結束請求,逾 `opt.replyTimeoutMs` 回 503。
+- **`routesToAPI(routes, apiParent, proc, { genFail, replyTimeoutMs })`**(晚於 1.0.104 之版本起):每筆定義含 `gate: 'login'`,須以 [w-serv-gate](https://github.com/yuda-lyu/w-serv-gate) 之 `gate.route` 註冊,直接交給 hapi 之 `server.route` 會拋錯。`apiParent` 未給或非字串取 `'api'`,空字串時路徑為 `/<表名>`。`proc` 未給取空函數,給了而不是函數者拋錯 `invalid proc: must be a function`。
 - **Swagger 內容**:`description`、表名、欄位名、`token`、`host` 含單引號、反斜線、換行或 `{tag}` 之類字樣時,輸出為原字串。`routesToSwagger` 之第 5 個參數給 `{ useAuth: true }` 時宣告 `Authorization` 標頭,`WRestapi` 於有 `opt.verify` 時給 `true`;其餘輸出與先前一致。
 
 ## Breaking changes
+晚於 1.0.107 之版本起:
+
+| Before | Now | What to do |
+| --- | --- | --- |
+| `opt.routes` 給了而不是陣列(如物件、字串)時視為 `[]`,服務照常啟動而沒有任何 API 路由 | reject `invalid opt.routes: must be an array`;`undefined` 與 `null` 仍為 `[]` | 給陣列;以物件存放者改給 `Object.values(…)` |
+| `routesToAPI`、`routesToSwagger` 不檢查 `routes`:物件亦可走訪;`apiName` 不是字串者產生 `/api/undefined` 等路由,或不列於 Swagger;元素為 `null` 者拋 `TypeError` | 與 `WRestapi` 相同之檢查與訊息,不合者拋 `Error` | 給陣列,每個元素有非空字串之 `apiName` |
+| `routesToAPI` 之 `proc` 給了而不是函數者照常產生路由,請求回 500 | 拋錯 `invalid proc: must be a function`;`undefined` 與 `null` 取預設之空函數 | 給函數 |
+| `props` 未給之表不列於 `swagger.json`;為 `null` 者列出而結構描述之 `properties` 為 `null` | 皆列出,`properties` 為 `{}`,與給 `{}` 者相同 | 無;不要列出之表,另行產生 Swagger 定義 |
+| `props` 有 `toJSON` 者,API 路由依物件本身之欄位,`swagger.json` 依 `toJSON` 之結果;結果不是物件者照常啟動。欄位定義為類別實例而 `type`、`description` 為原型上之存取器者,該欄列於 Swagger 之路徑 | 皆依 JSON 表示:`toJSON` 之結果不是由物件組成之物件者 reject;原型上之存取器不在 JSON 內,該欄不列於 Swagger 之路徑 | 使 `toJSON` 回傳要提供之欄位;欄位定義寫成一般物件 `{ type, description }` |
+| 欄位名為 `constructor`、`toString`、`__proto__` 等 `Object.prototype` 上之名稱者照常啟動,而 `proc` 之 `propValue` 不是路徑上之值 | reject(`props` 之訊息) | 改用其他欄位名 |
+| 等候啟動期間或啟動後改動 `routes` 之內容,可能改變部分路由或 `proc` 收到之 `apiName` | 沒有作用 | 於呼叫之前備妥 `routes` |
+| 自行起服務者先寫 `swagger.json` 再啟動:埠被占用時原有之檔已被取代 | 啟動成功後才寫;啟動後才失敗者停掉該服務再 reject | 無 |
+| `swagger.json` 直接覆寫:為連結時寫到其目標,正被其他程式開啟時多半仍可寫入 | 以暫存檔改名就位:為連結者 reject(`code` 為 `EINVAL`);Windows 上正被其他程式開啟者重試後仍失敗即 reject(`EPERM`、`EBUSY` 等)。寫檔失敗之訊息為固定文字,不含路徑,`code` 照舊 | 改為一般檔案;關閉開啟該檔之程式後重試;原以訊息文字判斷者改用 `code` |
+| `docFolder` 含空白、中文、`#` 等字元者以 `Invalid path` reject;含 `%` 加兩位十六進位(如 `'a%20b'`)者網址為 `/a%20b/`;含 `{名稱}` 者被當成路徑參數 | 皆可用,網址為編碼後之寫法(`'a%20b'` 為 `/a%2520b/`,`'{b}'` 為 `/%7Bb%7D/`) | 名稱含 `%` 或 `{` 者,改用啟動時印出之網址 |
+| 外部伺服器之 `routes.timeout.server` 大於 2147483647 而未給 `opt.replyTimeoutMs` 者,`opt.debug` 之警告寫該值而 API 路由用 60000 | 警告與實際皆為 60000 | 需要較久者給 `opt.replyTimeoutMs` |
+| 失敗之摘要(主控台與 `opt.funLog`)為 `{ kind, reason, status, route }` 等;啟動提示交給 `opt.funLog` 之第二個引數為 `{}`;`opt.logDetail: true` 者主控台之第二個引數為例外本身 | 摘要與啟動提示皆多一欄 `reasonCode`;`opt.logDetail: true` 者主控台之第二個引數為 `{ kind, reason, reasonCode, status, route, err }`,例外在 `err` | 比對整個摘要者加上 `reasonCode`;攔截主控台輸出者改讀 `err` |
+
 晚於 1.0.104 之版本起(另:請求本體之後還有不合語法之內容者,回 400 而服務照常):
 
 | Before | Now | What to do |
