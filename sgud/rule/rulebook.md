@@ -130,7 +130,7 @@
 - **規則**:`WRestapi`、`routesToAPI`、`routesToSwagger` 之 `routes` 一律經 `readRoutes(rd)` 於呼叫當下讀完,轉為自有之 `[{ apiName, props }]`,其後不再讀呼叫端之物件(含處理請求時);三者之檢查與訊息因此相同。`rd` 為 `getOptReader` 之回傳,位置參數者以 `getOptReader(tag, { routes })` 包成同一形式。
   - 未給(`undefined`、`null`)為 `[]`;給了而不是陣列者拒 `invalid opt.routes: must be an array`。此為無效視為未給之例外:視為 `[]` 會使 API 路由全部消失而服務照常啟動;
   - 元素須為物件 `invalid opt.routes[<i>]: must be an object`(陣列之空洞讀為 `undefined`,亦不合);`apiName` 須為非空字串 `invalid opt.routes[<i>].apiName: must be a non-empty string`;`props` 須為物件且各欄之定義皆為物件、可轉為 JSON `invalid opt.routes[<i>].props: must be an object of objects serializable to JSON`;
-  - `props` 以 `JSON.parse(JSON.stringify(props))` 之結果為準,使 API 路由之欄位與 Swagger 所列者必然相同;結果不是由物件組成之物件者(`toJSON` 回傳其他值、`Date` 等)以 `props` 之訊息拒。未給、`null`、`{}` 三者結果相同;
+  - `props` 以 `JSON.parse(JSON.stringify(props))` 之結果為準,使 API 路由之欄位與 Swagger 所列者必然相同;結果不是由物件組成之物件者(`toJSON` 回傳其他值、`Date` 等)以 `props` 之訊息拒。有 `toJSON` 函數者只看其結果,不看原物件之各鍵(2026-12-29):`toJSON` 可為自有鍵,亦可用來排除不是欄位之鍵;沒有者須先判原物件,因值為 `undefined`、函數之欄位於 JSON 表示中消失。未給、`null`、`{}` 三者結果相同;
   - 欄位名在 `Object.prototype` 上者(`constructor`、`toString`、`__proto__` 等)以 `props` 之訊息拒:hapi 以一般物件收集路徑參數,取不到這些名稱之值;
   - 讀取即拋錯者(存取器、已撤銷之 Proxy、循環參照等)視為不合,同一訊息,不轉出所拋之值;訊息不回顯輸入值與欄位名;
   - 物件以 `isObj` 判定(非 `null`、非陣列、非函數),不依內部標籤,故類別實例與模組命名空間可用。

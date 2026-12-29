@@ -174,7 +174,7 @@ async function core(opt) {
  * @param {Integer|String} [opt.checkTimeoutMs=10000] 輸入opt.verify之時限毫秒整數，1至2147483647，逾時視為不通過；同步函數執行中無法中斷，時限對其無效。無效視為未給，預設10000
  * @param {Integer|String} [opt.replyTimeoutMs=60000] 輸入API路由之回覆時限毫秒整數，1至2147483647，自收到請求起算(含驗證與接收本體)，到期回503。無效視為未給；未給時，opt.serverHapi之routes.timeout.server為1至2147483647者沿用其值，其餘為60000
  * @param {Boolean} [opt.logDetail=false] 輸入主控台之摘要是否附上例外(遮罩後，於其err)布林值，預設只輸出一筆摘要(主控台可能展開為多行)而不含訊息與堆疊，恰為true才生效，非布林視為未給，預設false
- * @param {Function} [opt.funLog=null] 輸入紀錄函數，有給則下列三種皆交給它而不寫主控台：opt.debug之警告(msg, { fn, reason, key })、啟動時之提示(msg, { reasonCode })、失敗之紀錄(label, safe, detail)，safe為{ kind, reason, status, route }等摘要，detail為遮罩後之例外。非函數視為未給，未給時寫主控台(失敗只寫屬於伺服器端者)，預設null
+ * @param {Function} [opt.funLog=null] 輸入紀錄函數，有給則下列三種皆交給它而不寫主控台：opt.debug之警告(msg, { fn, reason, key })、啟動時之提示(msg, { reasonCode })、失敗之紀錄(label, safe, detail)，safe為{ kind, reason, reasonCode, status, route }等摘要，detail為遮罩後之例外。非函數視為未給，未給時寫主控台(失敗只寫屬於伺服器端者)，預設null
  * @param {Boolean} [opt.debug=false] 輸入是否對無效或拼錯之鍵輸出警告布林值，恰為true才生效；每個行程每個鍵只警告一次，多個服務合計，預設false
  * @returns {Promise} 回傳Promise，resolve為{ server, gate }：server為hapi伺服器(停止服務用server.stop())；gate.route用以另加路由，每條須寫明gate為'public'或'login'，一次給多條而中途失敗者，已註冊者仍留在伺服器，gate.table取全部路由與其宣告。自行起服務者，啟動後以server.route另加之路由一律回403，須改用gate.route或opt.serverHapi。reject為Error：選項無效、掛路由失敗、寫swagger.json失敗(如opt.docFolder之資料夾不存在，code為'ENOENT'；此時opt.serverHapi已有本服務之全部路由，請先建立該資料夾，再換一個新建之伺服器重試)、埠被占用(code為'EADDRINUSE')等；hapi之原錯誤原樣交出，寫檔失敗者之訊息為固定文字，原因以code辨別
  */

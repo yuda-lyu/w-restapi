@@ -1,4 +1,5 @@
 import isestr from 'wsemi/src/isestr.mjs'
+import isfun from 'wsemi/src/isfun.mjs'
 
 
 //isObj, 是否為物件(陣列不算); 不依內部標籤判定, 使模組命名空間亦可作為routes之元素
@@ -14,11 +15,16 @@ let isCol = (k) => !(k in Object.prototype)
 
 
 //snapProps, props之自有副本, 以其JSON表示為準; 未給者為沒有欄位, 無法以JSON表示者拋錯
+//  有toJSON函數者只看其結果, 不看原物件之各鍵: toJSON可為自有鍵, 亦可用來排除不是欄位之鍵; 結果由呼叫端以isFields判定
+//  沒有者須先判原物件: 值為undefined、函數之欄位於JSON表示中消失, 其後即看不出
 let snapProps = (v) => {
     if (v === undefined || v === null) {
         return {}
     }
-    return isFields(v) ? JSON.parse(JSON.stringify(v)) : null
+    if (!isObj(v) || !(isfun(v.toJSON) || isFields(v))) {
+        return null
+    }
+    return JSON.parse(JSON.stringify(v))
 }
 
 

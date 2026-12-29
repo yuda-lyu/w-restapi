@@ -839,6 +839,41 @@ describe('WRestapi', function() {
             }
         })
 
+        it('props 有 toJSON 者只看其結果: toJSON 為自有鍵、原物件另有不是欄位之鍵者皆可用', async function() {
+            let id = { type: 'string', description: 'd-id' }
+            class WithMeta {
+                constructor() {
+                    this.version = 1
+                    this.id = id
+                }
+
+                toJSON() {
+                    return { id: this.id }
+                }
+            }
+            for (let props of [{
+                id,
+                toJSON() {
+                    return { id: this.id }
+                }
+            }, new WithMeta()]) {
+                let gots = []
+                for (let p of [props, { id }]) {
+                    let server = await newServer()
+                    await WRestapi({ ...quiet, serverHapi: server, routes: [{ apiName: 't', props: p }], proc })
+                    gots.push({ sw: propsOf(), paths: server.table().map((v) => v.method + ' ' + v.path).sort() })
+                }
+                assert.deepEqual(Object.keys(gots[0].sw), ['id'])
+                assert.deepEqual(gots[0], gots[1]) //與直接給 toJSON 之結果相同
+            }
+        })
+
+        it('props 有 toJSON 而其結果不是由物件組成之物件者拒絕(帶索引)', async function() {
+            for (let r of [undefined, null, 5, 'x', [], { id: 5 }, { constructor: {} }]) {
+                await rejectsBoth((o) => ({ ...o, routes: [{ apiName: 'ok', props: { id: { type: 'string', description: 'd' }, toJSON: () => r } }] }), 'invalid opt.routes[0].props: must be an object of objects serializable to JSON', 'invalid opt.routes[0].props: must be an object of objects serializable to JSON')
+            }
+        })
+
         it('routes 元素之 props 或其任一欄位之定義不是物件(帶索引, 不含欄位名)', async function() {
             let ok = { apiName: 'ok', props: propsTab }
             for (let [note, props] of [

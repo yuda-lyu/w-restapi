@@ -289,6 +289,9 @@ let proc = async ({ propValue, pm, genFail }) => {
 - **Swagger 內容**:`description`、表名、欄位名、`token`、`host` 含單引號、反斜線、換行或 `{tag}` 之類字樣時,輸出為原字串。`routesToSwagger` 之第 5 個參數給 `{ useAuth: true }` 時宣告 `Authorization` 標頭,`WRestapi` 於有 `opt.verify` 時給 `true`;其餘輸出與先前一致。
 
 ## Breaking changes
+晚於 1.0.109 之版本起:
+- `props` 有 `toJSON` 函數者只看其結果,故 `toJSON` 為自有鍵(物件字面值之寫法)、原物件另有不是欄位之鍵者皆可用(原以 `invalid opt.routes[<索引>].props` 拒絕).
+
 晚於 1.0.107 之版本起:
 
 | Before | Now | What to do |
