@@ -687,6 +687,25 @@ describe('WRestapi: 驗證與失敗之回覆', function() {
             })
         }
 
+        it('funLog 所得之引數: 有例外之失敗為三個, 沒有例外者(沒有通過 verify)只有兩個', async function() {
+            for (let [isPass, n, status] of [[true, 3, 500], [false, 2, 401]]) {
+                let calls = []
+                let server = await newServer()
+                await WRestapi({
+                    serverHapi: server,
+                    routes,
+                    verify: () => isPass,
+                    funLog: (...a) => calls.push(a),
+                    proc: () => {
+                        throw new Error('detail text')
+                    },
+                })
+                assert.equal((await call(server, { method: 'GET', url: '/api/tab', headers })).status, status)
+                let recs = calls.filter((v) => v[1].kind)
+                assert.deepEqual(recs.map((v) => [v.length, v[0], v[1].status, v[2]?.message]), [[n, '[w-restapi] request failed', status, isPass ? 'detail text' : undefined]])
+            }
+        })
+
         it('proc 回覆不合法之 cookie 名稱: 500; 自行起服務者有 funLog 時主控台 0 筆而紀錄一筆, 沒有者只有一筆摘要', async function() {
 
             //go, 回傳主控台各次輸出與funLog所得之{ kind, status }

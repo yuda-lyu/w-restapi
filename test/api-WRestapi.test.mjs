@@ -874,6 +874,23 @@ describe('WRestapi', function() {
             }
         })
 
+        it('props 之 toJSON 於原型而物件本身不是欄位物件者: 只依 toJSON 之結果決定接受或拒絕', async function() {
+            let id = { type: 'string', description: 'd-id' }
+            let mk = (r) => Object.assign(Object.create({ toJSON: () => r }), { version: 1, tags: ['a'], note: 'n', id })
+            assert.equal(Object.hasOwn(mk({}), 'toJSON'), false) //前提: 不是自有鍵
+
+            for (let r of [undefined, null, 5, 'x', [], { id: 5 }, { constructor: {} }]) {
+                await rejectsBoth((o) => ({ ...o, routes: [{ apiName: 't', props: mk(r) }] }), msgs.props(0), String(r))
+            }
+
+            let server = await newServer()
+            await WRestapi({ ...quiet, serverHapi: server, routes: [{ apiName: 't', props: mk({ id }) }], proc })
+            assert.deepEqual(colsOf(server), ['id'])
+            assert.deepEqual(propsOf(), { id })
+            assert.deepEqual(routesToAPI([{ apiName: 't', props: mk({ id }) }], 'api', proc).map((v) => v.path).filter((v) => v.includes('{')), Array(4).fill('/api/t/id/{id}'))
+            assert.deepEqual(routesToSwagger('localhost:8080', 'api', [{ apiName: 't', props: mk({ id }) }]), routesToSwagger('localhost:8080', 'api', [{ apiName: 't', props: { id } }]))
+        })
+
         it('routes 元素之 props 或其任一欄位之定義不是物件(帶索引, 不含欄位名)', async function() {
             let ok = { apiName: 'ok', props: propsTab }
             for (let [note, props] of [

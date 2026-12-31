@@ -88,11 +88,13 @@
 
 - **規則**:`src/` 不自行組成任何失敗之狀態碼、本體或標頭;`proc` 要給請求端看之失敗用 `genFail`(由 `gate.genFail` 傳入)。例外文字不送給請求端;伺服器端之紀錄由關卡輸出(`opt.funLog`、`opt.logDetail`)。本套件自己之輸出唯一例外為 R1 之遲到拒絕那一行 stderr(回覆已送出,不經關卡)。
 - **形狀不同之兩種回覆**(hapi 於關卡之後產生,為固定文字 `{ statusCode, error, message }`,不含例外文字,刻意不改寫;README 與 JSDoc 須列為例外):`GET` 路由之範圍請求不合所得之 416(不列入紀錄);`proc` 所給標頭、cookie 不合法,或狀態碼為小於 100 或大於 999 之整數所得之 500(紀錄之 `kind` 為 `sendFailed`)。狀態碼不是整數者於 `proc` 內當下即拋錯,由關卡回 `{ err, code }`,`code` 為 `handlerError`。
+- **`genFail` 與 `pm.resolve` 之界線**(由 w-serv-gate 判定,本套件不另檢查;README 與 JSDoc 須載明):`status` 不是 400 至 599 之整數、`msg` 不是非空字串、`kind` 不合者,於 `proc` 內當下拋錯,回 500 而 `code` 為 `handlerError`;`data` 為空物件或無法轉為 JSON 者不送出,後者另記一筆 `reasonCode` 為 `dataNotSerializable` 之紀錄;`pm.resolve(undefined)`(含 `pm.resolve()`)回 500 而 `code` 為 `handlerError`,不是 `badResponse`,不需內容者用 `pm.resolve(null)`(204)。
+- **`opt.funLog` 之引數個數**:有例外之失敗為三個,沒有例外者(如沒有通過 `opt.verify`)只有兩個;公開說明不得寫成必有第三個引數。
 - **自建之伺服器給 `debug: false`**:hapi 預設之除錯輸出會把例外之訊息與堆疊印到主控台,而伺服器端之紀錄只由關卡輸出。外部伺服器之 `debug` 不更動,README 寫明。
 - **盤點**:
   - `git grep -nE "^[^*/]*(takeover|statusCode|[Bb]oom|\.code\()" -- src`:應 0 命中;
   - `git grep -nE "Hapi\.server\(" -- src`:應 1 命中,且含 `debug: false`。
-- **測試**:`test/api-routesToAPI.test.mjs`「失敗由關卡回覆」群組(F1、F3～F7、F9);`test/api-WRestapi-gate.test.mjs` F2、F2b、F2c、F3(`WRestapi` 交給 `proc` 之 `genFail`,兩種掛載方式)、F8、F10、G10、G11、logDetail 案、「proc 回覆不合法之 cookie 名稱」案。
+- **測試**:`test/api-routesToAPI.test.mjs`「失敗由關卡回覆」群組(F1、F3～F7、F9;`status`、`msg` 之上下限與 `data` 不送出者為 F3,`pm.resolve()` 為 F5);`test/api-WRestapi-gate.test.mjs`「funLog 所得之引數」案、F2、F2b、F2c、F3(`WRestapi` 交給 `proc` 之 `genFail`,兩種掛載方式)、F8、F10、G10、G11、logDetail 案、「proc 回覆不合法之 cookie 名稱」案。
 
 ## R8 API 路由皆有回覆時限
 
@@ -140,7 +142,7 @@
   - `git grep --untracked -nE "^[^*/]*\breadRoutes\(" -- src`:應 4 命中(定義 1、三個公開函數各 1);
   - `git grep --untracked -cE "invalid opt\.routes" -- src/util/readRoutes.mjs`:應為 1(單點組出三種訊息);改訊息時同步改 README 與 JSDoc;
   - `git grep --untracked -nE "^[^*/]*\broutes\b" -- src`:逐一確認除交給 `readRoutes` 者外,皆為其結果。
-- **測試**:`test/api-WRestapi.test.mjs` O9、「routes 於呼叫當下讀完」「props 以其 JSON 表示為準」「props 未給、null、空物件」「欄位名…」與 routes 元素各案;`test/api-routesToAPI.test.mjs`、`test/unit-routesToSwagger.test.mjs` 之 routes 與 proc 檢查案。
+- **測試**:`test/api-WRestapi.test.mjs` O9、「routes 於呼叫當下讀完」「props 以其 JSON 表示為準」「props 之 toJSON 於原型…」(物件本身不是欄位物件者,只依 `toJSON` 之結果接受或拒絕)「props 未給、null、空物件」「欄位名…」與 routes 元素各案;`test/api-routesToAPI.test.mjs`、`test/unit-routesToSwagger.test.mjs` 之 routes 與 proc 檢查案。
 
 ## 打包
 

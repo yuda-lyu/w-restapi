@@ -29,6 +29,8 @@
 
 ## 最近一次驗證
 
+- **2026-12-31 fi1952**(外審發現之處置;`src/` 只改 JSDoc,版號 1.0.110):README 與 JSDoc 補 `opt.funLog` 沒有例外時只有兩個引數、`genFail` 之 `status` 與 `msg` 之限制、`data` 不送出之情形、`pm.resolve(undefined)` 之 `code`(R7);補 5 案(F3 兩案、F5、funLog 引數個數、`toJSON` 位於原型之 `props`〔R13〕).全套 `npm test` **298 passing、0 failing、0 pending**;eslint 0 錯誤.`toJSON` 之判定改回只看原物件之各鍵者,新案轉紅.
+
 - **2026-12-29**(發布前驗收;改用 w-serv-gate 1.0.6):失敗之摘要與啟動提示多一欄 `reasonCode`,`opt.logDetail: true` 者例外改在摘要之 `err`(README〈Breaking changes〉已載);比對整個摘要之測試與主控台攔截工具隨之調整,`src/` 只改 JSDoc.
 
 - **2026-12-29**(R13 `routes` 之讀入與檢查集中;`swagger.json` 於啟動成功後才以暫存檔就位;啟動後失敗即停掉服務;文件路由用編碼後之網址):

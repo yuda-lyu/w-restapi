@@ -393,6 +393,28 @@ describe('routesToAPI: 失敗由關卡回覆', function() {
         }
     })
 
+    it('F3 genFail 之 status 不是 400 至 599 之整數, 或 msg 不是非空字串: 500 固定內容; 恰在上下限者為所給之狀態碼', async function() {
+        for (let args of [['bad', 200, 'm'], ['bad', 399, 'm'], ['bad', 600, 'm'], ['bad', 404.5, 'm'], ['bad', '404', 'm'], ['bad', undefined, 'm'], ['bad', 404, ''], ['bad', 404, 5], ['bad', 404]]) {
+            let server = await mk(({ pm, genFail }) => pm.reject(genFail(...args)))
+            assert.deepStrictEqual(sb(await inj(server, 'GET', '/api/tab')), fails.handlerError, JSON.stringify(args))
+        }
+        for (let status of [400, 599]) {
+            let server = await mk(({ pm, genFail }) => pm.reject(genFail('ok', status, 'm')))
+            assert.deepStrictEqual(sb(await inj(server, 'GET', '/api/tab')), { status, body: '{"err":"m","code":"ok"}' }, String(status))
+        }
+    })
+
+    it('F3 genFail 之 data 為空物件或無法轉為 JSON 者不送出; 只有後者另記一筆紀錄', async function() {
+        let cir = {}
+        cir.self = cir
+        for (let [note, data, codes] of [['空物件', {}, ['genFail']], ['BigInt', { n: 1n }, ['dataNotSerializable', 'genFail']], ['循環參照', cir, ['dataNotSerializable', 'genFail']]]) {
+            let { recs, funLog } = mkRecs()
+            let server = await mk(({ pm, genFail }) => pm.reject(genFail('petNotFound', 404, 'the pet is not found', { data })), { funLog })
+            assert.deepStrictEqual(sb(await inj(server, 'GET', '/api/tab')), { status: 404, body: '{"err":"the pet is not found","code":"petNotFound"}' }, note)
+            assert.deepStrictEqual(recs.map((v) => v.safe.reasonCode).sort(), codes, note)
+        }
+    })
+
     it('F4 proc 以 Boom 回報: 4xx 保留狀態碼而本文為該狀態碼之標準文字, 503 不變, 其餘 5xx 為 500; 皆不含原訊息', async function() {
         let conflict = { status: 409, body: '{"err":"conflict","code":"clientError"}' }
         for (let [note, e, exp, nLine] of [
@@ -448,6 +470,13 @@ describe('routesToAPI: 失敗由關卡回覆', function() {
             assert.match(ce.lines[0], /^\[w-restapi\] request failed \{[^\n]*\}$/, note)
             assert.ok(!ce.lines[0].includes('    at '), note)
         }
+    })
+
+    it('F5 pm.resolve() 同 pm.resolve(undefined), 為 500 而 code 為 handlerError; pm.resolve(null) 為 204', async function() {
+        let r = await inj(await mk(({ pm }) => pm.resolve()), 'GET', '/api/tab')
+        assert.deepStrictEqual(sb(r), fails.handlerError)
+        let r2 = await inj(await mk(({ pm }) => pm.resolve(null)), 'GET', '/api/tab')
+        assert.deepStrictEqual(sb(r2), { status: 204, body: '' })
     })
 
     it('F6 proc 以已凍結之 Error 拒絕(同步拋出、async 拋出、pm.reject): 500, 沒有未處理之拒絕', async function() {

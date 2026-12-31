@@ -223,10 +223,10 @@ let verify = async ({ token, method, path, req }) => {
 | 文件資料夾之網址(有無尾端 `/` 皆同)或以 `/` 結尾之子資料夾網址,而其內沒有 `index.html` | 403 | `forbidden` | `forbidden` |
 | 自行起服務者,啟動後以 `server.route` 另加之路由 | 403 | `undeclared` | `forbidden` |
 | 外部伺服器之 `routes.payload.output` 為 `'stream'`,而請求之本體沒有 `content-length` | 411 | `lengthRequired` | `content-length is required` |
-| `proc` 以 `genFail(kind, status, msg, { data, cause })` 回報 | `status` | `kind` | `msg`(給了 `data` 者另有 `data`) |
+| `proc` 以 `genFail(kind, status, msg, { data, cause })` 回報 | `status` | `kind` | `msg`(`data` 有送出者另有 `data`,不送出之情形見下) |
 | `proc` 以 Boom 回報 4xx | 原狀態碼 | 400、401、403、404、408、411、413、415 依序為 `badRequest`、`unauthorized`、`forbidden`、`notFound`、`bodyTimeout`、`lengthRequired`、`bodyTooLarge`、`badMediaType`,其餘為 `clientError` | 固定文字,不含 Boom 之訊息(如 409 為 `conflict`) |
 | `proc` 拋錯,或以一般之 `Error` 拒絕 | 500 | `handlerError` | `internal server error` |
-| `proc` 回覆之內容無法序列化 | 500 | `badResponse` | `internal server error` |
+| `proc` 回覆之內容無法序列化(`pm.resolve(undefined)` 與 `pm.resolve()` 除外,其 `code` 為 `handlerError`;不需內容者用 `pm.resolve(null)`,回 204) | 500 | `badResponse` | `internal server error` |
 | 逾 `opt.replyTimeoutMs` 仍沒有回覆 | 503 | `unavailable` | `service unavailable` |
 
 **要給請求端看之失敗用 `genFail`**,拋出、`return Promise.reject(…)` 與 `pm.reject(…)` 三種寫法結果相同:
@@ -242,9 +242,11 @@ let proc = async ({ propValue, pm, genFail }) => {
 ```
 
 - `kind`、`msg`、`data` 會送給請求端,只放固定文字與可公開之資料;原始錯誤放 `cause`,只進伺服器端之紀錄。
-- `kind` 須以英文字母開頭,只含英文字母、數字與底線,至多 64 字(如 `petNotFound`、`pet_not_found`);不合者(如 `pet-not-found`)回 500,`code` 為 `handlerError`。`data` 只收一般物件,給陣列、字串等者不送出。
+- `kind` 須以英文字母開頭,只含英文字母、數字與底線,至多 64 字(如 `petNotFound`、`pet_not_found`);不合者(如 `pet-not-found`)回 500,`code` 為 `handlerError`。
+- `status` 須為 400 至 599 之整數,`msg` 須為非空字串;不合者同樣回 500,`code` 為 `handlerError`。
+- `data` 只收一般物件,給陣列、字串等者不送出;空物件與無法轉為 JSON 者(如含 BigInt 或循環參照)亦不送出,後者另記一筆紀錄。
 - **紀錄**:伺服器端之問題(5xx、`verify` 拋錯或逾時等)各於主控台印一筆摘要(主控台可能展開為多行),不含例外之訊息與堆疊。程式錯誤之訊息與堆疊不會自動印出,要看者給 `opt.logDetail: true`,或給 `opt.funLog` 自行記錄。掛到外部伺服器者,hapi 自己之除錯輸出依該伺服器之 `debug` 設定:預設時,cookie 名稱不合法等由 hapi 產生之例外,其訊息與堆疊仍會印到主控台,不要者於建立該伺服器時給 `debug: false`。
-- **`opt.funLog`** 有給時,下列三種皆交給它而不寫主控台:失敗 `(label, safe, detail)`,`safe` 為 `{ kind, reason, reasonCode, status, route }` 等摘要(`reasonCode` 為固定代碼,供程式分辨原因),`detail` 為例外(遮罩後);啟動時之提示 `(msg, { reasonCode })`;`opt.debug` 之警告 `(msg, { fn, reason, key })`。
+- **`opt.funLog`** 有給時,下列三種皆交給它而不寫主控台:失敗 `(label, safe, detail)`,`safe` 為 `{ kind, reason, reasonCode, status, route }` 等摘要(`reasonCode` 為固定代碼,供程式分辨原因),`detail` 為例外(遮罩後),沒有例外之失敗(如沒有通過 `opt.verify`)沒有第三個引數,取用前先判斷;啟動時之提示 `(msg, { reasonCode })`;`opt.debug` 之警告 `(msg, { fn, reason, key })`。
 - **回覆時限**:`opt.replyTimeoutMs` 自收到請求起算,含驗證與接收本體,預設 60000 毫秒。到期不會中止已在執行之 `proc`,故 503 不表示 `proc` 沒有執行,重試前自行確認。
 
 ## 掛到既有之 hapi 伺服器
